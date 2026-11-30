@@ -175,6 +175,10 @@ Program Main
         !General
         Integer :: NSTM, NT, NT1, NVAR
         Integer :: I, nf, nf_eff, nst, n, n1, N_op, NBin_eff
+        ! RUNNING gets a unit of its own: unit 5 is preconnected stdin
+        ! (ACTION='read'), and LLVM Flang's runtime refuses an OPEN that
+        ! changes the ACTION of a connected unit.
+        Integer :: running_unit
         Integer :: tmp_Nt_sequential_start, tmp_Nt_sequential_end, tmp_N_Global_tau
         Logical :: Toggle,  Toggle1
         Complex (Kind=Kind(0.d0)) :: Phase, Z, Z1
@@ -237,9 +241,9 @@ Program Main
    CALL Terminate_on_error(ERROR_RUNNING_FILE_FOUND,__FILE__,__LINE__)
 #endif
            else
-             open (unit=5, file='RUNNING', status='replace', action='write')
-             write (5,*) "ALF is running"
-             close (5)
+             open (newunit=running_unit, file='RUNNING', status='replace', action='write')
+             write (running_unit,*) "ALF is running"
+             close (running_unit)
            end if
 #ifdef MPI
         endif
@@ -1002,8 +1006,8 @@ Program Main
 #if defined(MPI)
         If (  Irank == 0 ) then
 #endif
-           open(unit=5, file='RUNNING', status='old')
-           close(5, status='delete')
+           open(newunit=running_unit, file='RUNNING', status='old')
+           close(running_unit, status='delete')
 #if defined(MPI)
         endif
 #endif
