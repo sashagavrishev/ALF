@@ -19,6 +19,8 @@ Please choose one of the following MACHINEs:
    (all three accept ALF_ONEAPI_SETVARS=/path/to/setvars.sh or
     ALF_INTEL_MODULES='mod1 mod2 ...' to override the Intel toolchain)
  * PKS_AOCC
+ * PKS_AOCC6, PKS_AOF
+   (AOCC 6 + AOCL 6; ALF_AOCC_MODULE, ALF_AOCL_MODULE, ALF_AOCL_FORTRAN_RT)
  * PKS_GNU_ZEN
  * RAVEN
  * HELMA
@@ -431,6 +433,40 @@ load_intel_env()
   fi
 }
 
+# AOCC 6 + AOCL 6 for the PKS_AOCC6 / PKS_AOF cases; $1 is the Fortran driver:
+# `flang` (classic flang, as in PKS_AOCC) or `aof` (AOCC 6's second driver,
+# whose options follow LLVM Flang's). ALF_AOCC_MODULE / ALF_AOCL_MODULE name the
+# modules; ALF_AOCL_FORTRAN_RT is AOCL's Fortran runtime (set_aocl_flags' $1,
+# empty for the -aocc flavour). Fatal on a missing module, march or NaN guard:
+# these builds exist to be timed, and a silently degraded one times the wrong thing.
+aocc6_case()
+{
+  module load "${ALF_AOCC_MODULE:-aocc/6.0.0}" || return 1
+  module load "${ALF_AOCL_MODULE:-aocl/6.0-aocc-ST}" || return 1
+  if ! command -v "$1" > /dev/null; then
+    printf "${RED}\n==== Error: no %s on PATH after loading AOCC ====${NC}\n\n" "$1" 1>&2
+    return 1
+  fi
+  printf "Using %s\n" "$("$1" --version 2>&1 | head -n 1)"
+  set_aocl_flags "${ALF_AOCL_FORTRAN_RT-}"
+  ALF_FC="$1"
+  best_march "$ALF_FC" znver5 znver4 x86-64-v3 || return 1
+  if [ "$1" = "aof" ]; then
+    F90OPTFLAGS="$AOFOPTFLAGS $BEST_MARCH"
+  else
+    F90OPTFLAGS="$AOCCOPTFLAGS $BEST_MARCH"
+  fi
+  # -ffast-math deletes control_mod.F90's NaN guard; see set_nan_guard_flag.
+  set_nan_guard_flag "$ALF_FC" "$F90OPTFLAGS" -fno-finite-math-only -fhonor-nans \
+    "-fno-finite-math-only -fhonor-nans" || return 1
+  F90OPTFLAGS="$F90OPTFLAGS $NAN_GUARD_FLAG"
+  F90USEFULFLAGS="$AOCCUSEFULFLAGS"
+  LIB_BLAS_LAPACK="$AOCL_BLAS_LAPACK"
+  if [ "${HDF5_ENABLED}" = "1" ]; then
+    set_hdf5_flags clang "$ALF_FC" clang++ || return 1
+  fi
+}
+
 # gfortran's major version, or 0 if there is no gfortran. -dumpversion prints a
 # bare major on some builds and a full "12.2.0" on others, and feeding the
 # latter to `test -gt` fails with "integer expression expected".
@@ -490,6 +526,10 @@ AOCCDEVFLAGS="-g -Wall"
 AOCCUSEFULFLAGS=""
 # Serial driver; an MPI build would need the mpif90 wrapper.
 AOCCCOMPILER="flang"
+# AOCC 6's `aof` driver (LLVM Flang options): AOCCOPTFLAGS less
+# -finline-functions, which classic flang takes and LLVM Flang need not; -O3
+# inlines. The NaN guard flag is probed, not assumed.
+AOFOPTFLAGS="-cpp -O3 -ffast-math -funroll-loops"
 
 # default optimization flags for GNU compiler
 GNUOPTFLAGS="-cpp -O3 -ffree-line-length-none -ffast-math"
@@ -811,7 +851,8 @@ case $MACHINE in
   #PKS_GNU_ZEN's compiler axis reads against.
   PKS_ZEN)
     load_intel_env || return 1
-    module load aocl/5.3-gcc-ST
+    # ALF_AOCL_MODULE swaps the AOCL release (e.g. aocl/6.0-gcc-ST).
+    module load "${ALF_AOCL_MODULE:-aocl/5.3-gcc-ST}" || return 1
     set_aocl_flags
     ALF_FC="$INTELLLVMCOMPILER"
     # Fatal rather than best-effort: an empty BEST_MARCH removes -xHost and puts
@@ -904,6 +945,18 @@ case $MACHINE in
     if [ "${HDF5_ENABLED}" = "1" ]; then
       set_hdf5_flags clang flang clang++ || return 1
     fi
+  ;;
+
+  #AOCC 6 + AOCL 6 for the Zen-5 nodes of the PKS cluster, classic `flang`
+  #driver: whether 6.0 fixed PKS_AOCC's two defects. Same SIGILL constraint as
+  #PKS_ZEN; needs an HDF5 built by this compiler. See aocc6_case.
+  PKS_AOCC6)
+    aocc6_case flang || return 1
+  ;;
+
+  #As PKS_AOCC6 with AOCC 6's `aof` driver, which follows LLVM Flang.
+  PKS_AOF)
+    aocc6_case aof || return 1
   ;;
 
   #gfortran + AOCL for the Zen-5 nodes of the PKS cluster. Uses AOCL's -gcc
