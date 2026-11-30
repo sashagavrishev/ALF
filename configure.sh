@@ -20,7 +20,8 @@ Please choose one of the following MACHINEs:
     ALF_INTEL_MODULES='mod1 mod2 ...' to override the Intel toolchain)
  * PKS_AOCC
  * PKS_AOCC6, PKS_AOF
-   (AOCC 6 + AOCL 6; ALF_AOCC_MODULE, ALF_AOCL_MODULE, ALF_AOCL_FORTRAN_RT)
+   (AOCC 6 + AOCL 6; ALF_AOCC_SETENV=/path/to/setenv_AOCC.sh or
+    ALF_AOCC_MODULE, ALF_AOCL_MODULE, ALF_AOCL_FORTRAN_RT)
  * PKS_GNU_ZEN
  * RAVEN
  * HELMA
@@ -433,15 +434,37 @@ load_intel_env()
   fi
 }
 
+# Put AOCC 6 on PATH, as load_intel_env does for oneAPI; precedence:
+#
+#   ALF_AOCC_SETENV=/path/to/setenv_AOCC.sh   source an install directly (the
+#                                             user guide's tarball install)
+#   ALF_AOCC_MODULE=aocc/...                  load this module (default aocc/6.0.0)
+load_aocc_env()
+{
+  if [ -n "${ALF_AOCC_SETENV:-}" ]; then
+    if [ ! -r "${ALF_AOCC_SETENV}" ]; then
+      printf "${RED}\n==== Error: ALF_AOCC_SETENV=%s is not readable ====${NC}\n\n" \
+        "${ALF_AOCC_SETENV}" 1>&2
+      return 1
+    fi
+    printf "\nSourcing AOCC from %s\n" "${ALF_AOCC_SETENV}"
+    . "${ALF_AOCC_SETENV}" > /dev/null 2>&1
+  else
+    module load "${ALF_AOCC_MODULE:-aocc/6.0.0}" || return 1
+  fi
+}
+
 # AOCC 6 + AOCL 6 for the PKS_AOCC6 / PKS_AOF cases; $1 is the Fortran driver:
-# `flang` (classic flang, as in PKS_AOCC) or `aof` (AOCC 6's second driver,
-# whose options follow LLVM Flang's). ALF_AOCC_MODULE / ALF_AOCL_MODULE name the
-# modules; ALF_AOCL_FORTRAN_RT is AOCL's Fortran runtime (set_aocl_flags' $1,
-# empty for the -aocc flavour). Fatal on a missing module, march or NaN guard:
-# these builds exist to be timed, and a silently degraded one times the wrong thing.
+# `flang` (classic flang, still AOCC 6's default) or `aof` (its LLVM-Flang-based
+# driver; not ABI compatible with flang, so HDF5 is built by the same driver).
+# AOCC comes from load_aocc_env; ALF_AOCL_MODULE names the AOCL module;
+# ALF_AOCL_FORTRAN_RT is AOCL's Fortran runtime (set_aocl_flags' $1, empty for
+# the -aocc flavour). HDF5's C side uses AOCC 6's aoc/aoc++ where present, else
+# clang/clang++. Fatal on a missing module, march or NaN guard: these builds
+# exist to be timed, and a silently degraded one times the wrong thing.
 aocc6_case()
 {
-  module load "${ALF_AOCC_MODULE:-aocc/6.0.0}" || return 1
+  load_aocc_env || return 1
   module load "${ALF_AOCL_MODULE:-aocl/6.0-aocc-ST}" || return 1
   if ! command -v "$1" > /dev/null; then
     printf "${RED}\n==== Error: no %s on PATH after loading AOCC ====${NC}\n\n" "$1" 1>&2
@@ -462,8 +485,17 @@ aocc6_case()
   F90OPTFLAGS="$F90OPTFLAGS $NAN_GUARD_FLAG"
   F90USEFULFLAGS="$AOCCUSEFULFLAGS"
   LIB_BLAS_LAPACK="$AOCL_BLAS_LAPACK"
+  if [ "$1" = "aof" ]; then
+    # User guide, Compatibility Issues: aof objects need an executable stack,
+    # which the linker otherwise refuses or warns about.
+    LIB_BLAS_LAPACK="$LIB_BLAS_LAPACK $AOFLINKFLAGS"
+  fi
   if [ "${HDF5_ENABLED}" = "1" ]; then
-    set_hdf5_flags clang "$ALF_FC" clang++ || return 1
+    if command -v aoc > /dev/null && command -v aoc++ > /dev/null; then
+      set_hdf5_flags aoc "$ALF_FC" aoc++ || return 1
+    else
+      set_hdf5_flags clang "$ALF_FC" clang++ || return 1
+    fi
   fi
 }
 
@@ -528,8 +560,11 @@ AOCCUSEFULFLAGS=""
 AOCCCOMPILER="flang"
 # AOCC 6's `aof` driver (LLVM Flang options): AOCCOPTFLAGS less
 # -finline-functions, which classic flang takes and LLVM Flang need not; -O3
-# inlines. The NaN guard flag is probed, not assumed.
-AOFOPTFLAGS="-cpp -O3 -ffast-math -funroll-loops"
+# inlines. -fstack-arrays: the user guide's aof replacement for the deprecated
+# -Ofast is "-O3 -ffast-math -fstack-arrays", and it puts temporaries on the
+# stack as ifx does. The NaN guard flag is probed, not assumed.
+AOFOPTFLAGS="-cpp -O3 -ffast-math -fstack-arrays -funroll-loops"
+AOFLINKFLAGS="-Wl,-z,execstack"
 
 # default optimization flags for GNU compiler
 GNUOPTFLAGS="-cpp -O3 -ffree-line-length-none -ffast-math"
