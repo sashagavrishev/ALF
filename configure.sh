@@ -68,8 +68,11 @@ set_hdf5_flags()
   $FC -o "$tmpdir/get_compiler_version.out" get_compiler_version.F90
   # This becomes a directory name, so strip # and / as well as whitespace and
   # punctuation: AOCC reports "AOCC_5.2.0-Build#2035", and a # in a build path
-  # is treated as a comment by make and mishandled by libtool.
-  compiler_vers=$("$tmpdir/get_compiler_version.out" | sed 's|[ ,()#/]|_|g')
+  # is treated as a comment by make and mishandled by libtool. A colon (LLVM
+  # Flang's version names its repository, "https://...") makes HDF5's own
+  # Makefiles fail with "target pattern contains no '%'"; no compiler whose
+  # string holds one could have built here, so no existing install is renamed.
+  compiler_vers=$("$tmpdir/get_compiler_version.out" | sed 's|[ ,()#/:]|_|g')
   
   H5_major=1
   H5_minor=14
