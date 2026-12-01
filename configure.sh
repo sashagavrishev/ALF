@@ -149,7 +149,9 @@ check_libs()
     FC0="$(echo "$FC" | cut -f1 -d' ')"
     if command -v "$FC0" > /dev/null; then       # Compiler binary found
         if sh -c "$FC check_libs.f90 $LIBS -o $tmpdir/check_libs.out"; then  # Compiling with $LIBS is successful
-            "$tmpdir/check_libs.out" || (
+            # Run from $tmpdir: a preloaded library writing to its working
+            # directory (the MKL shim's marker) then lands in what gets deleted.
+            (cd "$tmpdir" && ./check_libs.out) || (
               printf "${RED}\n==== Error: Execution of test program using compiler <%s> ====${NC}\n" "$FC" 1>&2
               printf "${RED}==== and linear algebra libraries <%s> not successful. ====${NC}\n\n" "$LIBS" 1>&2
               # script gets terminated, so remove tmpdir
