@@ -988,11 +988,22 @@ case $MACHINE in
   #AOCC 6 + AOCL 6 for the Zen-5 nodes of the PKS cluster, classic `flang`
   #driver: whether 6.0 fixed PKS_AOCC's two defects. Same SIGILL constraint as
   #PKS_ZEN; needs an HDF5 built by this compiler. See aocc6_case.
+  #
+  #Not usable with AOCC 6.0.0 (2026-12): no flag restores control_mod.F90's NaN
+  #guard under -ffast-math, so configure refuses the build (set_nan_guard_flag).
   PKS_AOCC6)
     aocc6_case flang || return 1
   ;;
 
   #As PKS_AOCC6 with AOCC 6's `aof` driver, which follows LLVM Flang.
+  #
+  #Superseded, kept as the AOCC 6 arm of the comparison with PKS_ZEN_MKL
+  #(2026-12, gaspra01, EPYC 9655, flat band packed at Beta 36): aof 6.0.0 + AOCL
+  #6.0.1 (gcc flavour; the probe found it returns COMPLEX results as aof does)
+  #ran at 0.840x of ifx 2026.1 + MKL 2026.1 + shim at L = 8 and 0.875x at L = 12
+  #-- the packed BLIS deficit PKS_ZEN's note describes. Its energies differed
+  #only because ALF draws through the compiler's own RANDOM_NUMBER, so the same
+  #seed gives another disorder realisation under aof.
   PKS_AOF)
     aocc6_case aof || return 1
   ;;
