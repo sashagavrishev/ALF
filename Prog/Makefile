@@ -41,8 +41,9 @@ main.o: git.h
 
 # Regenerate git.h whenever the commit hash, branch, or dirty state changes.
 # .git/HEAD changes on branch switch; .git/index changes on commit/stage.
-# $(SRCS) catches unstaged modifications that flip the -dirty suffix.
-git.h: $(wildcard ../.git/HEAD ../.git/index) $(SRCS)
+# $(SRCS) catches unstaged modifications that flip the -dirty suffix; the Hamiltonians,
+# whose content hash the stamp carries, are not all in it.
+git.h: $(wildcard ../.git/HEAD ../.git/index) $(SRCS) $(wildcard Hamiltonians/Hamiltonian_*_smod.F90)
 	./Git_config.sh
 
 .parse_parameters: Hamiltonians.list $(HAM_LIST_D)
