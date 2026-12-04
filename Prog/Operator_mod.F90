@@ -1360,7 +1360,8 @@ Contains
 !> X(1:n,j) += B S B^dag X(1:n,j) for each column j <= m2 of X(ldx,*). Loops, not
 !> ZGEMM: with nz of one or two the products are thin, and a BLAS call's overhead
 !> outweighs its arithmetic; columns are unit stride. The update sums over k inside
-!> the loop over i: ifx 2024.2 at -O2 and above drops every store of the k-outer nest.
+!> the loop over i: with the k-outer form, ifx 2024.2 at -O2 and above deletes the w2
+!> products and reads w2 as zero, leaving X unchanged.
   subroutine op_lowrank_rows_kernel(n, m2, nz, B, S, X, ldx)
     Implicit none
     Integer, intent(in) :: n, m2, nz, ldx
