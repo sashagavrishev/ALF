@@ -129,6 +129,7 @@
       Use files_mod
       Use Operator_mod, only: Operator, Op_V_is_symmetric
       Use WaveFunction_mod, only: WaveFunction
+      Use Operator_dump_mod, only: Operator_dump
       Use Observables
       Use Fields_mod, only: Fields
       use iso_fortran_env, only: output_unit, error_unit
@@ -1073,6 +1074,10 @@
             ! CALL Terminate_on_error(ERROR_HAMILTONIAN,__FILE__,__LINE__)
          endif
       endif
+
+      ! Opt-in (ALF_OPERATOR_DUMP): the operators as validated, before any sweep.
+      call Operator_dump(Op_V, Op_T, WF_L, WF_R, Ndim, N_FL, N_SUN, Ltrot, Thtrot, &
+           &             Projector, Symm, Group_Comm)
 
     end subroutine Validate_Ham_Variables
 
