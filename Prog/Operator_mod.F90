@@ -1652,8 +1652,8 @@ Contains
     Type(Operator), intent(in) :: Op_V_arr(:,:)
     Integer, intent(in) :: N_FL_in, Ndim_in
 
-    Integer :: n_op, n, nf, i, j, NN
-    Complex(Kind=Kind(0.d0)), allocatable :: M_fwd(:,:), M_rev(:,:), M_tmp(:,:), M_op(:,:)
+    Integer :: n_op, nf, NN
+    Complex(Kind=Kind(0.d0)), allocatable :: M_fwd(:,:), M_rev(:,:)
     Real(Kind=Kind(0.d0)) :: diff, scale
     Real(Kind=Kind(0.d0)), parameter :: sym_tol = 1.D-10
 
@@ -1663,67 +1663,80 @@ Contains
 
     if (n_op <= 1) return
 
-    allocate(M_fwd(NN, NN), M_rev(NN, NN), M_tmp(NN, NN), M_op(NN, NN))
+    allocate(M_fwd(NN, NN), M_rev(NN, NN))
 
     do nf = 1, N_FL_in
-       ! Initialize M_fwd = Identity
-       M_fwd = cmplx(0.d0, 0.d0, kind(0.d0))
-       do i = 1, NN
-          M_fwd(i,i) = cmplx(1.d0, 0.d0, kind(0.d0))
-       enddo
-
        ! Forward product: (I + g_1*V_1) * ... * (I + g_N*V_N)
-       do n = 1, n_op
-          M_op = cmplx(0.d0, 0.d0, kind(0.d0))
-          do i = 1, NN
-             M_op(i,i) = cmplx(1.d0, 0.d0, kind(0.d0))
-          enddo
-          do j = 1, Op_V_arr(n, nf)%N
-             do i = 1, Op_V_arr(n, nf)%N
-                M_op(Op_V_arr(n, nf)%P(i), Op_V_arr(n, nf)%P(j)) = &
-                   M_op(Op_V_arr(n, nf)%P(i), Op_V_arr(n, nf)%P(j)) + &
-                   Op_V_arr(n, nf)%g * Op_V_arr(n, nf)%O(i, j)
-             enddo
-          enddo
-          M_tmp = matmul(M_fwd, M_op)
-          M_fwd = M_tmp
-       enddo
-
-       ! Initialize M_rev = Identity
-       M_rev = cmplx(0.d0, 0.d0, kind(0.d0))
-       do i = 1, NN
-          M_rev(i,i) = cmplx(1.d0, 0.d0, kind(0.d0))
-       enddo
-
+       Call Op_V_product(Op_V_arr, nf, NN, .false., M_fwd)
        ! Reverse product: (I + g_N*V_N) * ... * (I + g_1*V_1)
-       do n = n_op, 1, -1
-          M_op = cmplx(0.d0, 0.d0, kind(0.d0))
-          do i = 1, NN
-             M_op(i,i) = cmplx(1.d0, 0.d0, kind(0.d0))
-          enddo
-          do j = 1, Op_V_arr(n, nf)%N
-             do i = 1, Op_V_arr(n, nf)%N
-                M_op(Op_V_arr(n, nf)%P(i), Op_V_arr(n, nf)%P(j)) = &
-                   M_op(Op_V_arr(n, nf)%P(i), Op_V_arr(n, nf)%P(j)) + &
-                   Op_V_arr(n, nf)%g * Op_V_arr(n, nf)%O(i, j)
-             enddo
-          enddo
-          M_tmp = matmul(M_rev, M_op)
-          M_rev = M_tmp
-       enddo
+       Call Op_V_product(Op_V_arr, nf, NN, .true., M_rev)
 
        ! Compare forward and reverse products
        diff = maxval(abs(M_fwd - M_rev))
        scale = max(1.d0, maxval(abs(M_fwd)), maxval(abs(M_rev)))
        if (diff > sym_tol * scale) then
           Op_V_is_symmetric = .false.
-          deallocate(M_fwd, M_rev, M_tmp, M_op)
+          deallocate(M_fwd, M_rev)
           return
        endif
     enddo
 
-    deallocate(M_fwd, M_rev, M_tmp, M_op)
+    deallocate(M_fwd, M_rev)
   end function Op_V_is_symmetric
+
+!--------------------------------------------------------------------
+!> @brief
+!> Product of (I + g_n * V_n) over the operators of flavor nf, in forward
+!> (n = 1..N_op) or reverse order, as used by Op_V_is_symmetric.
+!> Each factor is applied on its support only: right-multiplying M by
+!> (I + g V) changes the columns P, M(:,P(j)) += g * sum_i M(:,P(i)) O(i,j),
+!> read from a copy of those columns. Repeated entries of P accumulate,
+!> as in the embedding V(P(i),P(j)) += O(i,j).
+!> Cost Ndim * N**2 per operator instead of Ndim**3.
+!>
+!> @param[in]  Op_V_arr  Operator array of shape (N_op, N_FL)
+!> @param[in]  nf        Flavor
+!> @param[in]  Ndim_in   Dimension of the full single-particle Hilbert space
+!> @param[in]  reverse   .true. for the reverse order
+!> @param[out] M         The product, Ndim x Ndim
+!--------------------------------------------------------------------
+  subroutine Op_V_product(Op_V_arr, nf, Ndim_in, reverse, M)
+    Implicit None
+    Type(Operator), intent(in) :: Op_V_arr(:,:)
+    Integer, intent(in) :: nf, Ndim_in
+    Logical, intent(in) :: reverse
+    Complex(Kind=Kind(0.d0)), intent(out) :: M(Ndim_in, Ndim_in)
+
+    Integer :: n, n1, n2, n_step, i, j, NP
+    Complex(Kind=Kind(0.d0)), allocatable :: M_cols(:,:), M_new(:,:)
+
+    M = cmplx(0.d0, 0.d0, kind(0.d0))
+    do i = 1, Ndim_in
+       M(i,i) = cmplx(1.d0, 0.d0, kind(0.d0))
+    enddo
+
+    n1 = 1
+    n2 = size(Op_V_arr, 1)
+    n_step = 1
+    if (reverse) then
+       n1 = n2
+       n2 = 1
+       n_step = -1
+    endif
+
+    do n = n1, n2, n_step
+       NP = Op_V_arr(n, nf)%N
+       allocate(M_cols(Ndim_in, NP), M_new(Ndim_in, NP))
+       do i = 1, NP
+          M_cols(:, i) = M(:, Op_V_arr(n, nf)%P(i))
+       enddo
+       M_new = Op_V_arr(n, nf)%g * matmul(M_cols, Op_V_arr(n, nf)%O(1:NP, 1:NP))
+       do j = 1, NP
+          M(:, Op_V_arr(n, nf)%P(j)) = M(:, Op_V_arr(n, nf)%P(j)) + M_new(:, j)
+       enddo
+       deallocate(M_cols, M_new)
+    enddo
+  end subroutine Op_V_product
 
   function Op_is_real(Op) result(retval)
     Implicit None
