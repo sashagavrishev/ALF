@@ -427,7 +427,10 @@ load_intel_env()
     module load intel/tcm
     module load intel/compiler
     module load intel/mkl
-    module load intel/mpi
+    # A serial build needs no MPI, whose module can fail on a missing dependency.
+    if [ "${MPICOMP:-1}" != "0" ]; then
+      module load intel/mpi
+    fi
   fi
   if command -v ifx > /dev/null; then
     printf "Using %s\n" "$(ifx --version 2>&1 | head -n 1)"
