@@ -18,7 +18,9 @@
 !> Opt-in dump of the operators a Hamiltonian sets up, to operators.h5.
 !>
 !> @details
-!> Enabled by the environment variable ALF_OPERATOR_DUMP (unset or 0: off).
+!> Enabled by the environment variable ALF_OPERATOR_DUMP: a positive integer
+!> or "true" (any case) turns it on; unset, empty, 0 or a negative integer
+!> leaves it off; any other value stops the run.
 !> It lets an external tool rebuild the simulated Hamiltonian, Op_T, Op_V and
 !> the trial wave functions, exactly as Ham_set left them. It reads the
 !> operators only and draws no random numbers, so the Markov chain is
@@ -44,8 +46,8 @@ Module Operator_dump_mod
 
   Use Operator_mod,     only: Operator
   Use WaveFunction_mod, only: WaveFunction
-  Use Instrument_mod,   only: instrument_env
-  use iso_fortran_env,  only: output_unit
+  Use runtime_error_mod, only: Terminate_on_error, ERROR_GENERIC
+  use iso_fortran_env,  only: output_unit, error_unit
 #ifdef HDF5
   Use hdf5
   Use h5lt
@@ -63,7 +65,7 @@ Contains
 
 !--------------------------------------------------------------------
 !> @brief
-!> Writes operators.h5 if ALF_OPERATOR_DUMP is set to a nonzero integer.
+!> Writes operators.h5 if ALF_OPERATOR_DUMP asks for it (see dump_requested).
 !>
 !> @details
 !> Under MPI rank 0 of Group_Comm writes; with TEMPERING each parameter set
@@ -93,7 +95,7 @@ Contains
     Integer :: rank_w, size_g
 #endif
 
-    if (instrument_env("ALF_OPERATOR_DUMP", 0, -huge(0)) == 0) return
+    if (.not. dump_requested()) return
 
     rank_g = 0
 #ifdef MPI
@@ -135,6 +137,56 @@ Contains
 #endif
 
   end Subroutine Operator_dump
+
+!--------------------------------------------------------------------
+!> @brief
+!> Reads ALF_OPERATOR_DUMP: on for a positive integer or "true", off when
+!> unset, empty, 0 or negative. Case and surrounding blanks are ignored;
+!> any other value terminates the run rather than silently skip the dump.
+!--------------------------------------------------------------------
+  Logical function dump_requested()
+    Implicit none
+    Character (len=32) :: text, raw
+    Integer :: length, status, value, ios, i, c, first, last
+
+    dump_requested = .false.
+    call get_environment_variable("ALF_OPERATOR_DUMP", text, length, status)
+    if (status == -1) then
+       ! Longer than text holds: no valid value is that long.
+       write(error_unit, '(A)') ' ALF_OPERATOR_DUMP must be an integer (positive: on) or "true", got "' &
+            & // text // '..."'
+       Call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+    endif
+    if (status /= 0 .or. length == 0) return
+
+    text = adjustl(text(1:length))
+    raw  = text
+    last = len_trim(text)
+    if (last == 0) return
+    do i = 1, last
+       c = iachar(text(i:i))
+       if (c >= iachar('A') .and. c <= iachar('Z')) text(i:i) = achar(c + 32)
+    enddo
+    if (text(1:last) == 'true') then
+       dump_requested = .true.
+       return
+    endif
+
+    ! An optional sign, then digits only: list-directed input alone would
+    ! accept "1 2" or "1,x" as 1.
+    first = 1
+    if (text(1:1) == '+' .or. text(1:1) == '-') first = 2
+    ios = 1
+    if (last >= first) then
+       if (verify(text(first:last), '0123456789') == 0) read(text(1:last), *, iostat=ios) value
+    endif
+    if (ios /= 0) then
+       write(error_unit, '(A)') ' ALF_OPERATOR_DUMP must be an integer (positive: on) or "true", got "' &
+            & // raw(1:last) // '"'
+       Call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+    endif
+    dump_requested = value > 0
+  end function dump_requested
 
 #ifdef HDF5
 !> One group per flavour, one subgroup per operator, as in the module header.

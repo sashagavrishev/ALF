@@ -2,11 +2,12 @@
 #
 # ALF_OPERATOR_DUMP writes the operators a Hamiltonian sets up to operators.h5.
 #
-# Each parameter set runs three times from the same seeds: with the switch
-# unset, set to 0 and set to 1. The dump only reads the operators, so the
-# configuration left behind must be identical in all three, and only the last
-# may leave an operators.h5. Its content is then checked against the stock
-# model by check_operator_dump.py, which needs Python with numpy and h5py.
+# Each parameter set runs from the same seeds with the switch unset, 0, -1,
+# 1 and "True". The dump only reads the operators, so the configuration left
+# behind must be identical in all of them, and only 1 and "True" may leave an
+# operators.h5, whose content check_operator_dump.py then checks against the
+# stock model (it needs Python with numpy and h5py). A value that is neither
+# an integer nor "true" must stop the run with a message naming the switch.
 #
 # As in delayed_vs_immediate.sh, an HDF5 build's confout_0.h5 is compared
 # with h5diff. A build without HDF5 cannot write the dump; there the switch
@@ -31,7 +32,7 @@ status=0
 skipped=0
 
 for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
-   for arm in unset off on; do
+   for arm in unset off neg on true; do
       dir="$work/$model.$arm"
       rm -rf "$dir"
       mkdir -p "$dir"
@@ -40,7 +41,9 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
       case "$arm" in
          unset) unset ALF_OPERATOR_DUMP || true ;;
          off)   ALF_OPERATOR_DUMP=0 ; export ALF_OPERATOR_DUMP ;;
+         neg)   ALF_OPERATOR_DUMP=-1 ; export ALF_OPERATOR_DUMP ;;
          on)    ALF_OPERATOR_DUMP=1 ; export ALF_OPERATOR_DUMP ;;
+         true)  ALF_OPERATOR_DUMP=" True " ; export ALF_OPERATOR_DUMP ;;
       esac
       ( cd "$dir" && "$exe" > run.log 2>&1 ) || {
          echo "FAIL: $model/$arm did not run; tail of $dir/run.log:"
@@ -50,7 +53,7 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
    done
    unset ALF_OPERATOR_DUMP || true
 
-   for arm in unset off; do
+   for arm in unset off neg; do
       if [ -e "$work/$model.$arm/operators.h5" ]; then
          echo "FAIL: $model: operators.h5 written with the switch $arm"
          status=1
@@ -61,7 +64,7 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
    if [ ! -f "$work/$model.unset/$conf" ] && [ -f "$work/$model.unset/$conf.h5" ]; then
       conf=confout_0.h5
    fi
-   for arm in off on; do
+   for arm in off neg on true; do
       a="$work/$model.unset/$conf"
       b="$work/$model.$arm/$conf"
       if [ ! -f "$a" ] || [ ! -f "$b" ]; then
@@ -90,6 +93,11 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
       fi
    done
 
+   if [ "$conf" != confout_0 ] && [ ! -f "$work/$model.true/operators.h5" ]; then
+      echo "FAIL: $model: no operators.h5 with the switch \"True\""
+      status=1
+   fi
+
    on="$work/$model.on"
    if [ "$conf" = confout_0 ]; then
       if [ -e "$on/operators.h5" ]; then
@@ -115,6 +123,28 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
       continue
    fi
    "$python" "$src/check_operator_dump.py" "$model" "$on/operators.h5" || status=1
+done
+
+# A malformed value stops the run before any sweep and says why.
+for bad in yes 1.5 "1 2" on; do
+   dir="$work/bad"
+   rm -rf "$dir"
+   mkdir -p "$dir"
+   cp "$src/parameters_plain_vanilla" "$dir/parameters"
+   cp "$src/seeds" "$dir/seeds"
+   if ( cd "$dir" && ALF_OPERATOR_DUMP="$bad" "$exe" > run.log 2>&1 ); then
+      echo "FAIL: ALF_OPERATOR_DUMP=\"$bad\" did not stop the run"
+      status=1
+   elif ! grep -q "ALF_OPERATOR_DUMP must be" "$dir/run.log"; then
+      echo "FAIL: ALF_OPERATOR_DUMP=\"$bad\" stopped the run without naming the switch; tail of $dir/run.log:"
+      tail -20 "$dir/run.log"
+      status=1
+   elif [ -e "$dir/operators.h5" ] || ls "$dir"/confout_0* > /dev/null 2>&1; then
+      echo "FAIL: ALF_OPERATOR_DUMP=\"$bad\" left output behind"
+      status=1
+   else
+      echo "PASS: ALF_OPERATOR_DUMP=\"$bad\" stops the run"
+   fi
 done
 
 # A failure anywhere outranks a skip; a skip alone is reported as one (77).
