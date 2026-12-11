@@ -95,6 +95,9 @@ Module Operator_mod
      logical          :: lowrank = .false.
      complex (Kind=Kind(0.d0)), allocatable :: HY(:,:), HT(:,:)  !> Q = I - HY HT HY^dag (compact WY)
      Integer          :: P0 = 0                               !> P(1) if P is a contiguous ascending run, else 0
+     ! Cell geometry of a one-body operator, declared by Op_set_cell_geometry; 0 means not
+     ! declared. Only Hop_mod reads it, to offer the operator a Bloch-space propagator.
+     Integer          :: cell_L1 = 0, cell_L2 = 0, cell_Norb = 0
    contains
      procedure  :: get_g_t_alloc => operator_get_g_t_alloc     !>    External access to   private  logical  variable g_t_alloc
   end type Operator
@@ -223,7 +226,41 @@ Contains
     Op%M_exp_alloc = .false.
     Op%g_t_alloc = .false.
     Op%lowrank = .false.
+    Op%cell_L1 = 0
+    Op%cell_L2 = 0
+    Op%cell_Norb = 0
   end subroutine Op_make
+
+!--------------------------------------------------------------------
+!> @brief
+!> Declare that the off-diagonal part of Op%O is translation invariant on an
+!> L1 x L2 torus of cells with Norb orbitals each, Op%N = L1*L2*Norb, any diagonal
+!> allowed. Opt-in for hopping operators (Op_T): Hop_mod may then propagate with
+!> e^{g D/2} e^{g K} e^{g D/2} by Bloch transforms (see ALF_HOP_TRANSFORM), which
+!> equals e^{g O} only for a uniform diagonal D. Call it after Op_make.
+!
+!> @param[inout] Op
+!> @param[in] L1, L2, Norb  positive
+!--------------------------------------------------------------------
+  subroutine Op_set_cell_geometry(Op, L1, L2, Norb)
+    Implicit none
+    Type (Operator), intent(INOUT) :: Op
+    Integer, Intent(IN) :: L1, L2, Norb
+    if (L1 < 1 .or. L2 < 1 .or. Norb < 1) then
+       Write(error_unit, '(A,3(1X,I0))') ' Op_set_cell_geometry: L1, L2 and Norb must be positive, got', L1, L2, Norb
+       Call Terminate_on_error(ERROR_HAMILTONIAN, __FILE__, __LINE__)
+    endif
+    Op%cell_L1 = L1
+    Op%cell_L2 = L2
+    Op%cell_Norb = Norb
+  end subroutine Op_set_cell_geometry
+
+!> Whether Op_set_cell_geometry was called on Op.
+  logical function Op_has_cell_geometry(Op)
+    Implicit none
+    Type (Operator), intent(IN) :: Op
+    Op_has_cell_geometry = Op%cell_L1 > 0 .and. Op%cell_L2 > 0 .and. Op%cell_Norb > 0
+  end function Op_has_cell_geometry
 
 !--------------------------------------------------------------------
 !> @author
@@ -260,6 +297,9 @@ Contains
     endif
     if (allocated(Op%HY)) deallocate(Op%HY, Op%HT)
     Op%lowrank = .false.
+    Op%cell_L1 = 0
+    Op%cell_L2 = 0
+    Op%cell_Norb = 0
 
   end subroutine Op_clear
 
@@ -1581,7 +1621,8 @@ Contains
 !> Returns .true. if operators are equal (within tolerance for
 !> floating-point fields), .false. otherwise.
 !> Only compares N, type, P, O, g, alpha, and g_t.
-!> Derived fields (E, U, M_exp) are skipped.
+!> Derived fields (E, U, M_exp) are skipped, and so is the cell geometry: it
+!> describes how O may be propagated, not the operator.
 !--------------------------------------------------------------------
   function Op_equal(Op_a, Op_b) result(equal)
     Implicit None
