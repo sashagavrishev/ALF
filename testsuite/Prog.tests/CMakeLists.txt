@@ -46,8 +46,9 @@ add_executable(41-delayed-alloc-fail 41-delayed-alloc-fail.F90)
 add_executable(42-delayed-probe-pick 42-delayed-probe-pick.F90)
 add_executable(43-delayed-probe-log 43-delayed-probe-log.F90)
 add_executable(44-lowrank-vertex 44-lowrank-vertex.F90)
+add_executable(46-bloch-hopping 46-bloch-hopping.F90)
 # set(operatorparts 1-copy-sel-rows 2-copy-sel-columns 3-opmult 4-opmultct 5-FillExpOps 6-opexpmult-1 6-opexpmult-2 7-opexpmultct-1 7-opexpmultct-2 9-Op-Phase 10-Op-mmultL 11-Op-mmultR 13-Op-Wrapup 14-Op-Wrapdo 21-Op-make 22-sl-mat-mults)
-set(operatorparts 9-Op-Phase 10-Op-mmultL 11-Op-mmultR 13-Op-Wrapup 14-Op-Wrapdo 21-Op-make 22-sl-mat-mults 26-Test-Polymorphic-Fortran 27-Op-mmultL-m1.F90 28-Op-validate 29-Op-validate-hermitian-fail 30-Op-validate-type-fail 31-Op-validate-projector-fail 32-Op-validate-1x1-fail 33-Op-equal 34-Op-V-symm-pass 35-Op-V-symm-fail 37-delayed-wrap 44-lowrank-vertex 45-Op-V-symm-support)
+set(operatorparts 9-Op-Phase 10-Op-mmultL 11-Op-mmultR 13-Op-Wrapup 14-Op-Wrapdo 21-Op-make 22-sl-mat-mults 26-Test-Polymorphic-Fortran 27-Op-mmultL-m1.F90 28-Op-validate 29-Op-validate-hermitian-fail 30-Op-validate-type-fail 31-Op-validate-projector-fail 32-Op-validate-1x1-fail 33-Op-equal 34-Op-V-symm-pass 35-Op-V-symm-fail 37-delayed-wrap 44-lowrank-vertex 45-Op-V-symm-support 46-bloch-hopping)
 set(cgr2_2tests 16-get-blocks 17-solve-extended-system)
 #set(cgr2_1tests 8-scalematrix-1 8-scalematrix-2)
 set(cgr1tests 15-cgr 20-qdrp 23-cgrp)
@@ -59,6 +60,8 @@ set(progtests ${operatorparts} ${delayedtests} ${cgr1tests} ${cgr2_1tests} ${cgr
 foreach(iter ${operatorparts})
 target_link_libraries(${iter} ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/Operator_mod.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/Fields_mod.o)
 endforeach(iter)
+# Ahead of LIB_LIST, so a linker that scans archives once still resolves these objects.
+target_link_libraries(46-bloch-hopping ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/BlochExpOpT_mod.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/OpTTypes_mod.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/ContainerElementBase_mod.o)
 
 foreach(iter ${delayedtests})
 target_link_libraries(${iter} ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/delayed_update_mod.o)
@@ -187,6 +190,12 @@ set_tests_properties(41-delayed-alloc-fail PROPERTIES
 add_test(42-delayed-probe-pick 42-delayed-probe-pick)
 
 add_test(44-lowrank-vertex 44-lowrank-vertex)
+
+add_test(46-bloch-hopping 46-bloch-hopping)
+# An argument smaller than the projector reaches must stop with the bound message.
+add_test(46-bloch-hopping-bound 46-bloch-hopping bound)
+set_tests_properties(46-bloch-hopping-bound PROPERTIES
+                     PASS_REGULAR_EXPRESSION "largest projector index")
 
 # The real probe, so the choice it makes is the machine's; the test checks only
 # what holds either way.
