@@ -192,6 +192,10 @@ add_test(42-delayed-probe-pick 42-delayed-probe-pick)
 add_test(44-lowrank-vertex 44-lowrank-vertex)
 
 add_test(46-bloch-hopping 46-bloch-hopping)
+# An argument smaller than the projector reaches must stop with the bound message.
+add_test(46-bloch-hopping-bound 46-bloch-hopping bound)
+set_tests_properties(46-bloch-hopping-bound PROPERTIES
+                     PASS_REGULAR_EXPRESSION "largest projector index")
 
 # The real probe, so the choice it makes is the machine's; the test checks only
 # what holds either way.
