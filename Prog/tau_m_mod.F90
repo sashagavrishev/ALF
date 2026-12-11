@@ -149,13 +149,12 @@
               endif
               ! In Module Hamiltonian
               If (Symm) then
-                 Call Hop_mod_Symm(G00_T,G00,0)
+                 ! G00_T is reused: G00 changes only at a stabilisation, which refreshes it.
                  Call Hop_mod_Symm(GTT_T,GTT,nt1)
                  Call Hop_mod_Symm(G0T_T,G0T,Ltrot,nt1)
                  Call Hop_mod_Symm(GT0_T,GT0,nt1,Ltrot)
                  !call reconstruction of non-calculated flavor blocks
                  If (reconstruction_needed) then
-                     Call ham%GR_reconstruction( G00_T )
                      Call ham%GR_reconstruction( GTT_T )
                      Call ham%GRT_reconstruction( GT0_T, G0T_T )
                  endif
@@ -194,6 +193,10 @@
                     Call Control_Precision_tau(HLP5      , GT0(:,:,nf), Ndim)
                     Call Control_Precision_tau(HLP6      , G0T(:,:,nf), Ndim)
                  Enddo
+                 If (Symm) then
+                    Call Hop_mod_Symm(G00_T,G00,0)
+                    If (reconstruction_needed) Call ham%GR_reconstruction( G00_T )
+                 endif
                  NST = NST + 1
               Endif
            ENDDO
