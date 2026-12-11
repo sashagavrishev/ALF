@@ -42,8 +42,8 @@
 !> dense e^{g O} of CmplxExpOpT only when D is uniform.
 !>
 !> init derives h(k) from Op%O, proves the index order under which K is block
-!> circulant, and checks itself against a dense reference. It never aborts on an
-!> operator it cannot handle: it reports applicable = .false. with a reason, so the
+!> circulant, and checks itself against a dense reference. It never aborts: on an
+!> operator it cannot handle it reports applicable = .false. with a reason, so the
 !> caller can fall back to the dense element.
 !--------------------------------------------------------------------
 module BlochExpOpT_mod
@@ -68,6 +68,10 @@ module BlochExpOpT_mod
     real(dp), parameter :: struct_tol = 1.d-12
     !> Relative tolerance of the init self-check (to max|reference|).
     real(dp), parameter :: check_tol = 1.d-10
+    !> Safety factor on eps*cond for the self-check's round trips (E^-1 E = 1 and alike).
+    real(dp), parameter :: cond_safety = 1.d3
+    !> Block edge of the cache-blocked transposes in the left gather and scatter.
+    integer, parameter :: tblk = 32
     complex(dp), parameter :: cone = (1.d0, 0.d0), czero = (0.d0, 0.d0)
 
 #ifdef ALF_MKL_DFTI
@@ -80,6 +84,7 @@ module BlochExpOpT_mod
     !> Workspace reached through a pointer, so the intent(in) methods can grow it.
     type :: BlochWork
         complex(dp), allocatable :: w1(:), w2(:)
+        character(len=160) :: err = ''   !> last transform failure, for the caller's message
 #ifdef ALF_MKL_DFTI
         type(BlochDftiPlan), allocatable :: plans(:)
         integer :: nplans = 0
@@ -94,6 +99,7 @@ module BlochExpOpT_mod
     !--------------------------------------------------------------------
     type, extends(ContainerElementBase) :: BlochExpOpT
         integer :: L1 = 0, L2 = 0, Norb = 0, Nc = 0, N = 0, Pmax = 0
+        !> The backend in use (after init, never AUTO).
         integer :: backend = BLOCH_BACKEND_PORTABLE
         !> Axis order of Op%O's index, fastest first: 1 orbital, 2 cell along L1, 3 along L2.
         integer :: axes(3) = 0
@@ -129,11 +135,14 @@ contains
 !--------------------------------------------------------------------
 !> @brief
 !> Set up the element for Op_T on an L1 x L2 lattice with Norb orbitals per cell.
+!> With backend AUTO on a DFTI build, a DFTI failure during init falls back to the
+!> portable backend: applicable is .true., this%backend says PORTABLE and reason
+!> carries the note. An explicit DFTI request is refused instead.
 !
 !> @param[in] Op_T  the one-body operator; E approximates exp(Op_T%g * Op_T%O)
 !> @param[in] L1, L2, Norb  cell geometry, Op_T%N = L1*L2*Norb
 !> @param[out] applicable  .false. if the element cannot represent Op_T; nothing is allocated then
-!> @param[out] reason  why not, or empty
+!> @param[out] reason  why not; empty when applicable, except for the fallback note above
 !> @param[in] backend  BLOCH_BACKEND_AUTO (default), _PORTABLE or _DFTI
 !--------------------------------------------------------------------
     subroutine BlochExpOpT_init(this, Op_T, L1, L2, Norb, applicable, reason, backend)
@@ -149,16 +158,19 @@ contains
         logical, allocatable :: seen(:)
         complex(dp), allocatable :: kd(:,:,:), hk(:,:,:)
         real(dp), allocatable :: D(:)
-        real(dp) :: scale, dev, err
-        integer :: b, N, Nc, i, j, iord
-        character(len=160) :: msg
+        real(dp) :: scale, tol, lspread, kappa_k, kappa_e
+        integer :: b, N, Nc, i, j, iord, info
+        logical :: auto, herm
+        character(len=200) :: msg, note
 
         call this%dealloc()
         applicable = .false.
         reason = ''
+        note = ''
 
         b = BLOCH_BACKEND_AUTO
         if (present(backend)) b = backend
+        auto = b == BLOCH_BACKEND_AUTO
         select case (b)
         case (BLOCH_BACKEND_AUTO)
             b = merge(BLOCH_BACKEND_DFTI, BLOCH_BACKEND_PORTABLE, bloch_dfti_compiled())
@@ -213,15 +225,17 @@ contains
             seen(Op_T%P(i)) = .true.
         enddo
 
+        ! Acceptance is "deviation <= tol", so a NaN anywhere in O refuses.
         scale = maxval(abs(Op_T%O))
-        if (scale == 0.d0) scale = 1.d0
-        dev = 0.d0
+        if (.not. (scale > 0.d0)) scale = 1.d0
+        tol = struct_tol*scale
+        herm = .true.
         do j = 1, N
             do i = 1, j
-                dev = max(dev, abs(Op_T%O(i,j) - conjg(Op_T%O(j,i))))
+                if (.not. (abs(Op_T%O(i,j) - conjg(Op_T%O(j,i))) <= tol)) herm = .false.
             enddo
         enddo
-        if (dev > struct_tol*scale) then
+        if (.not. herm) then
             reason = 'Op%O is not Hermitian'
             return
         endif
@@ -230,8 +244,7 @@ contains
         allocate(idx(N), kd(Norb, Norb, 0:Nc-1))
         do iord = 1, 6
             call index_map(orders(:,iord), L1, L2, Norb, idx)
-            dev = circulant_deviation(Op_T%O, idx, L1, L2, Norb, kd)
-            if (dev <= struct_tol*scale) exit
+            if (circulant_within(Op_T%O, idx, L1, L2, Norb, tol, kd)) exit
         enddo
         if (iord > 6) then
             reason = 'off-diagonal part of Op%O is not block circulant under any (orbital, cell) index order'
@@ -262,19 +275,35 @@ contains
         call bloch_blocks(kd, L1, L2, Norb, hk)
         allocate(this%bf(Norb,Norb,0:Nc-1), this%bi(Norb,Norb,0:Nc-1))
         allocate(this%bh(Norb,Norb,0:Nc-1), this%bhi(Norb,Norb,0:Nc-1))
-        call exp_blocks(hk, Norb, Nc, this%g, this%bf, this%bi, this%bh, this%bhi)
+        call exp_blocks(hk, Norb, Nc, this%g, this%bf, this%bi, this%bh, this%bhi, lspread, info)
+        if (info /= 0) then
+            write(reason, '(a, i0)') 'eigendecomposition of a Bloch block failed, ZHEEV info = ', info
+            call this%dealloc()
+            return
+        endif
+        ! Condition bounds of e^{g K} and of E, for the self-check's round trips.
+        kappa_k = exp(abs(this%g)*lspread)
+        kappa_e = kappa_k*exp(abs(this%g)*(maxval(D) - minval(D)))
 
         call twiddles(L1, this%tw1p, this%tw1m)
         call twiddles(L2, this%tw2p, this%tw2m)
         allocate(this%ws)
         this%ready = .true.
 
-        call self_check(this, Op_T, idx, hk, err, msg)
+        call self_check(this, Op_T, idx, hk, kappa_k, kappa_e, msg)
+        if (len_trim(msg) > 0 .and. auto .and. this%backend == BLOCH_BACKEND_DFTI) then
+            note = 'DFTI backend failed the init self-check, using the portable backend: '//trim(msg)
+            call free_workspace(this%ws)
+            allocate(this%ws)
+            this%backend = BLOCH_BACKEND_PORTABLE
+            call self_check(this, Op_T, idx, hk, kappa_k, kappa_e, msg)
+        endif
         if (len_trim(msg) > 0) then
             reason = msg
             call this%dealloc()
             return
         endif
+        reason = note
         applicable = .true.
     end subroutine BlochExpOpT_init
 
@@ -298,14 +327,14 @@ contains
         enddo
     end subroutine index_map
 
-    !> Largest deviation of the off-diagonal part of Om from the block-circulant form under
-    !> idx; kd(o, o', d) receives K's blocks read off cell 0's columns.
-    real(dp) function circulant_deviation(Om, idx, L1, L2, Norb, kd) result(dev)
+    !> Whether every off-diagonal entry of Om lies within tol of the block-circulant form
+    !> under idx (a NaN does not); kd(o, o', d) receives K's blocks read off cell 0's columns.
+    logical function circulant_within(Om, idx, L1, L2, Norb, tol, kd) result(ok)
         complex(dp), intent(in) :: Om(:,:)
         integer, intent(in) :: idx(:), L1, L2, Norb
+        real(dp), intent(in) :: tol
         complex(dp), intent(out) :: kd(Norb, Norb, 0:L1*L2-1)
         integer :: o, op, q1, q2, p1, p2, d, c, cp
-        complex(dp) :: z
         do d = 0, L1*L2-1
             do op = 1, Norb
                 do o = 1, Norb
@@ -316,7 +345,7 @@ contains
         do o = 1, Norb
             kd(o, o, 0) = czero
         enddo
-        dev = 0.d0
+        ok = .false.
         do p2 = 0, L2-1
             do p1 = 0, L1-1
                 do op = 1, Norb
@@ -327,15 +356,15 @@ contains
                             do o = 1, Norb
                                 c = o + Norb*(q1 + L1*q2)
                                 if (c == cp) cycle
-                                z = Om(idx(c), idx(cp)) - kd(o, op, d)
-                                dev = max(dev, abs(z))
+                                if (.not. (abs(Om(idx(c), idx(cp)) - kd(o, op, d)) <= tol)) return
                             enddo
                         enddo
                     enddo
                 enddo
             enddo
         enddo
-    end function circulant_deviation
+        ok = .true.
+    end function circulant_within
 
     !> h(k) = sum_d e^{-i k.d} kd(d), made exactly Hermitian.
     subroutine bloch_blocks(kd, L1, L2, Norb, hk)
@@ -366,27 +395,33 @@ contains
         enddo
     end subroutine bloch_blocks
 
-    !> Per k, e^{s g h(k)}/Nc for s = 1, -1, 1/2, -1/2 from one eigendecomposition.
-    subroutine exp_blocks(hk, Norb, Nc, g, bf, bi, bh, bhi)
+    !> Per k, e^{s g h(k)}/Nc for s = 1, -1, 1/2, -1/2 from one eigendecomposition;
+    !> lspread is the spread of all eigenvalues, info ZHEEV's first nonzero status.
+    subroutine exp_blocks(hk, Norb, Nc, g, bf, bi, bh, bhi, lspread, info)
         integer, intent(in) :: Norb, Nc
         complex(dp), intent(in) :: hk(Norb, Norb, 0:Nc-1)
         real(dp), intent(in) :: g
         complex(dp), intent(out), dimension(Norb, Norb, 0:Nc-1) :: bf, bi, bh, bhi
+        real(dp), intent(out) :: lspread
+        integer, intent(out) :: info
         complex(dp) :: V(Norb, Norb), work(max(1, 4*Norb))
-        real(dp) :: lam(Norb), rwork(max(1, 3*Norb-2))
-        integer :: k, info
+        real(dp) :: lam(Norb), rwork(max(1, 3*Norb-2)), lmin, lmax
+        integer :: k
+        lmin = huge(1.d0)
+        lmax = -huge(1.d0)
+        lspread = 0.d0
         do k = 0, Nc-1
             V = hk(:, :, k)
             call ZHEEV('V', 'U', Norb, V, Norb, lam, work, size(work), rwork, info)
-            if (info /= 0) then
-                write(error_unit, *) 'BlochExpOpT: ZHEEV failed, info =', info
-                call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
-            endif
+            if (info /= 0) return
+            lmin = min(lmin, minval(lam))
+            lmax = max(lmax, maxval(lam))
             call vfv(V, exp(g*lam)/dble(Nc), bf(:, :, k))
             call vfv(V, exp(-g*lam)/dble(Nc), bi(:, :, k))
             call vfv(V, exp(0.5d0*g*lam)/dble(Nc), bh(:, :, k))
             call vfv(V, exp(-0.5d0*g*lam)/dble(Nc), bhi(:, :, k))
         enddo
+        lspread = lmax - lmin
     contains
         subroutine vfv(V, f, B)
             complex(dp), intent(in) :: V(:,:)
@@ -422,23 +457,30 @@ contains
     !> Init's check of one forward and one inverse application, left and right, against a
     !> dense reference built from the same factors, of the transforms against K itself, and
     !> of the factors against each other. On DFTI builds the backend is also compared with
-    !> the portable one.
-    subroutine self_check(this, Op_T, idx, hk, err, msg)
+    !> the portable one. msg is empty on success.
+    subroutine self_check(this, Op_T, idx, hk, kappa_k, kappa_e, msg)
         class(BlochExpOpT), intent(in) :: this
         type(Operator), intent(in) :: Op_T
         integer, intent(in) :: idx(:)
         complex(dp), intent(in) :: hk(:,:,0:)
-        real(dp), intent(out) :: err
+        real(dp), intent(in) :: kappa_k, kappa_e
         character(len=*), intent(out) :: msg
         complex(dp), allocatable :: Kd(:,:), Ef(:,:), Ei(:,:), X(:,:), Y(:,:), R(:,:), Z(:,:), Xt(:,:), Yt(:,:), hkn(:,:,:)
-        integer :: N, m0, nr, i, j
-        real(dp) :: e
+        integer :: N, m0, nr, i, j, st
+        real(dp) :: tol_k, tol_e, bad_e, bad_tol
+        logical :: bad
 
         msg = ''
-        err = 0.d0
+        bad = .false.
+        bad_e = 0.d0
+        bad_tol = 0.d0
+        st = 0
         N = this%N
         nr = this%Pmax
         m0 = min(N, 3)
+        ! Round trips lose about eps*cond; the bound stays at check_tol when that is smaller.
+        tol_k = max(check_tol, cond_safety*epsilon(1.d0)*kappa_k)
+        tol_e = max(check_tol, cond_safety*epsilon(1.d0)*kappa_e)
         allocate(X(nr, m0), Xt(m0, nr))
         do j = 1, m0
             do i = 1, nr
@@ -455,9 +497,10 @@ contains
         enddo
         hkn = hk/dble(this%Nc)
         Y = X
-        call apply_left(this, Y, hkn, this%one, this%one, this%backend)
+        call apply_left(this, Y, hkn, this%one, this%one, this%backend, st)
+        if (st /= 0) goto 900
         call dense_left(Kd, Op_T%P, X, R)
-        call relerr(Y, R, e, err)
+        call relerr(Y, R, check_tol)
         deallocate(Kd)
 
         if (.not. this%trivial) then
@@ -465,50 +508,70 @@ contains
             call dense_factor(this, idx, this%bf, this%dh, Ef)
             call dense_factor(this, idx, this%bi, this%dhi, Ei)
             Y = X
-            call apply_left(this, Y, this%bf, this%dh, this%dh, this%backend)
+            call apply_left(this, Y, this%bf, this%dh, this%dh, this%backend, st)
+            if (st /= 0) goto 900
             call dense_left(Ef, Op_T%P, X, R)
-            call relerr(Y, R, e, err)
+            call relerr(Y, R, check_tol)
             Z = X
-            call apply_left(this, Z, this%bi, this%dhi, this%dhi, this%backend)
+            call apply_left(this, Z, this%bi, this%dhi, this%dhi, this%backend, st)
+            if (st /= 0) goto 900
             call dense_left(Ei, Op_T%P, X, R)
-            call relerr(Z, R, e, err)
+            call relerr(Z, R, check_tol)
             Yt = Xt
-            call apply_right(this, Yt, this%bf, this%dh, this%dh, this%backend)
+            call apply_right(this, Yt, this%bf, this%dh, this%dh, this%backend, st)
+            if (st /= 0) goto 900
             R = Xt
             R(:, Op_T%P) = matmul(Xt(:, Op_T%P), Ef)
-            call relerr(Yt, R, e, err)
+            call relerr(Yt, R, check_tol)
             ! The factors among themselves: E^-1 E = 1, (e^{g K/2})^2 = e^{g K}, e^{-g K/2} e^{g K/2} = 1.
             Z = Y
-            call apply_left(this, Z, this%bi, this%dhi, this%dhi, this%backend)
-            call relerr(Z, X, e, err)
+            call apply_left(this, Z, this%bi, this%dhi, this%dhi, this%backend, st)
+            if (st /= 0) goto 900
+            call relerr(Z, X, tol_e)
             Z = X
-            call apply_left(this, Z, this%bh, this%one, this%one, this%backend)
+            call apply_left(this, Z, this%bh, this%one, this%one, this%backend, st)
+            if (st /= 0) goto 900
             R = Z
-            call apply_left(this, Z, this%bh, this%one, this%one, this%backend)
-            call apply_left(this, R, this%bhi, this%one, this%one, this%backend)
-            call relerr(R, X, e, err)
+            call apply_left(this, Z, this%bh, this%one, this%one, this%backend, st)
+            if (st /= 0) goto 900
+            call apply_left(this, R, this%bhi, this%one, this%one, this%backend, st)
+            if (st /= 0) goto 900
+            call relerr(R, X, tol_k)
             R = X
-            call apply_left(this, R, this%bf, this%one, this%one, this%backend)
-            call relerr(Z, R, e, err)
+            call apply_left(this, R, this%bf, this%one, this%one, this%backend, st)
+            if (st /= 0) goto 900
+            call relerr(Z, R, tol_k)
             if (this%backend /= BLOCH_BACKEND_PORTABLE) then
                 R = X
-                call apply_left(this, R, this%bf, this%dh, this%dh, BLOCH_BACKEND_PORTABLE)
-                call relerr(Y, R, e, err)
+                call apply_left(this, R, this%bf, this%dh, this%dh, BLOCH_BACKEND_PORTABLE, st)
+                if (st /= 0) goto 900
+                call relerr(Y, R, check_tol)
                 R = Xt
-                call apply_right(this, R, this%bf, this%dh, this%dh, BLOCH_BACKEND_PORTABLE)
-                call relerr(Yt, R, e, err)
+                call apply_right(this, R, this%bf, this%dh, this%dh, BLOCH_BACKEND_PORTABLE, st)
+                if (st /= 0) goto 900
+                call relerr(Yt, R, check_tol)
             endif
         endif
-        if (.not. (err <= check_tol)) then
-            write(msg, '(a, es10.3)') 'self-check against the dense reference failed, relative error ', err
+        if (bad) then
+            write(msg, '(a, es10.3, a, es10.3)') 'self-check against the dense reference failed, relative error ', &
+                & bad_e, ' > ', bad_tol
         endif
+        return
+900     msg = 'transform failed in the self-check: '//trim(this%ws%err)
     contains
-        subroutine relerr(A, B, e, emax)
+        !> Flags any entry off by more than tol*max|B|, NaN included.
+        subroutine relerr(A, B, tol)
             complex(dp), intent(in) :: A(:,:), B(:,:)
-            real(dp), intent(out) :: e
-            real(dp), intent(inout) :: emax
-            e = maxval(abs(A - B))/max(maxval(abs(B)), tiny(1.d0))
-            if (.not. (e <= emax)) emax = e
+            real(dp), intent(in) :: tol
+            real(dp) :: ref
+            ref = max(maxval(abs(B)), tiny(1.d0))
+            if (.not. (ref <= huge(1.d0)) .or. any(.not. (abs(A - B) <= tol*ref))) then
+                if (.not. bad) then
+                    bad_e = maxval(abs(A - B))/ref
+                    bad_tol = tol
+                endif
+                bad = .true.
+            endif
         end subroutine relerr
     end subroutine self_check
 
@@ -563,16 +626,30 @@ contains
         enddo
     end subroutine dense_factor
 
-    !> Grow the two transform buffers to at least n entries.
-    subroutine reserve(ws, n)
+    !> Grow the buffers to at least n1 and n2 entries; they never shrink.
+    subroutine reserve(ws, n1, n2)
         type(BlochWork), intent(inout) :: ws
-        integer, intent(in) :: n
+        integer, intent(in) :: n1, n2
         if (allocated(ws%w1)) then
-            if (size(ws%w1) >= n) return
-            deallocate(ws%w1, ws%w2)
+            if (size(ws%w1) < n1) deallocate(ws%w1)
         endif
-        allocate(ws%w1(n), ws%w2(n))
+        if (.not. allocated(ws%w1)) allocate(ws%w1(n1))
+        if (allocated(ws%w2)) then
+            if (size(ws%w2) < n2) deallocate(ws%w2)
+        endif
+        if (.not. allocated(ws%w2)) allocate(ws%w2(n2))
     end subroutine reserve
+
+    !> Second buffer size: the portable transform needs a full copy, the rest an m x Norb panel.
+    integer function w2_size(this, m, backend)
+        class(BlochExpOpT), intent(in) :: this
+        integer, intent(in) :: m, backend
+        if (backend == BLOCH_BACKEND_DFTI) then
+            w2_size = m*this%Norb
+        else
+            w2_size = m*this%N
+        endif
+    end function w2_size
 
     subroutine require_ready(this, nfix, what)
         class(BlochExpOpT), intent(in) :: this
@@ -588,63 +665,91 @@ contains
         endif
     end subroutine require_ready
 
-    !> arg(P, :) <- diag(dout) Kx diag(din) arg(P, :), with Kx = F^-1 blockdiag(B) F Hermitian:
-    !> computed as (W Kx)^dag with W = (diag(din) arg(P, :))^dag, so the transforms run along rows.
-    subroutine apply_left(this, arg, B, din, dout, backend)
+    !> After init a transform failure is fatal.
+    subroutine require_ok(this, st, what)
+        class(BlochExpOpT), intent(in) :: this
+        integer, intent(in) :: st
+        character(len=*), intent(in) :: what
+        if (st /= 0) then
+            write(error_unit, *) 'BlochExpOpT: ', what, ': ', trim(this%ws%err)
+            call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+        endif
+    end subroutine require_ok
+
+    !> arg(P, :) <- diag(dout) Kx diag(din) arg(P, :), with Kx = F^-1 blockdiag(B) F Hermitian
+    !> (B Hermitian, as g is real): computed as (W Kx)^dag with W = (diag(din) arg(P, :))^dag,
+    !> so the transforms run along rows.
+    subroutine apply_left(this, arg, B, din, dout, backend, st)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout) :: arg(:,:)
         complex(dp), intent(in) :: B(:,:,0:)
         real(dp), intent(in) :: din(:), dout(:)
         integer, intent(in) :: backend
+        integer, intent(out) :: st
         integer :: m
+        st = 0
         m = size(arg, 2)
         if (m == 0) return
-        call reserve(this%ws, m*this%N)
+        call reserve(this%ws, m*this%N, w2_size(this, m, backend))
         call gather_left(arg, this%ws%w1, m, this%N, this%perm, din)
-        call bloch_kernel(this, this%ws%w1, this%ws%w2, m, B, backend)
+        call bloch_kernel(this, this%ws%w1, this%ws%w2, m, B, backend, st)
+        if (st /= 0) return
         call scatter_left(arg, this%ws%w1, m, this%N, this%perm, dout)
     end subroutine apply_left
 
     !> arg(:, P) <- arg(:, P) diag(din) Kx diag(dout).
-    subroutine apply_right(this, arg, B, din, dout, backend)
+    subroutine apply_right(this, arg, B, din, dout, backend, st)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout) :: arg(:,:)
         complex(dp), intent(in) :: B(:,:,0:)
         real(dp), intent(in) :: din(:), dout(:)
         integer, intent(in) :: backend
+        integer, intent(out) :: st
         integer :: m
+        st = 0
         m = size(arg, 1)
         if (m == 0) return
-        call reserve(this%ws, m*this%N)
+        call reserve(this%ws, m*this%N, w2_size(this, m, backend))
         call gather_right(arg, this%ws%w1, m, this%N, this%perm, din)
-        call bloch_kernel(this, this%ws%w1, this%ws%w2, m, B, backend)
+        call bloch_kernel(this, this%ws%w1, this%ws%w2, m, B, backend, st)
+        if (st /= 0) return
         call scatter_right(arg, this%ws%w1, m, this%N, this%perm, dout)
     end subroutine apply_right
 
+    !> W(j, c) = conjg(arg(perm(c), j))*d(c), transposed in tblk x tblk tiles.
     subroutine gather_left(arg, W, m, N, perm, d)
         complex(dp), intent(in) :: arg(:,:)
         integer, intent(in) :: m, N, perm(N)
         complex(dp), intent(out) :: W(m, N)
         real(dp), intent(in) :: d(N)
-        integer :: c, j, r
-        do c = 1, N
-            r = perm(c)
-            do j = 1, m
-                W(j, c) = conjg(arg(r, j))*d(c)
+        integer :: c0, j0, c, j, r
+        do j0 = 1, m, tblk
+            do c0 = 1, N, tblk
+                do c = c0, min(c0 + tblk - 1, N)
+                    r = perm(c)
+                    do j = j0, min(j0 + tblk - 1, m)
+                        W(j, c) = conjg(arg(r, j))*d(c)
+                    enddo
+                enddo
             enddo
         enddo
     end subroutine gather_left
 
+    !> arg(perm(c), j) = conjg(W(j, c))*d(c), transposed in tblk x tblk tiles.
     subroutine scatter_left(arg, W, m, N, perm, d)
         complex(dp), intent(inout) :: arg(:,:)
         integer, intent(in) :: m, N, perm(N)
         complex(dp), intent(in) :: W(m, N)
         real(dp), intent(in) :: d(N)
-        integer :: c, j, r
-        do c = 1, N
-            r = perm(c)
-            do j = 1, m
-                arg(r, j) = conjg(W(j, c))*d(c)
+        integer :: c0, j0, c, j, r
+        do j0 = 1, m, tblk
+            do c0 = 1, N, tblk
+                do j = j0, min(j0 + tblk - 1, m)
+                    do c = c0, min(c0 + tblk - 1, N)
+                        r = perm(c)
+                        arg(r, j) = conjg(W(j, c))*d(c)
+                    enddo
+                enddo
             enddo
         enddo
     end subroutine scatter_left
@@ -673,14 +778,16 @@ contains
 
     !> W <- W F^-1 blockdiag(B) F on m rows in canonical order: backward transform along each
     !> row, the Norb x Norb block per k (B carries the 1/Nc), forward transform.
-    subroutine bloch_kernel(this, W, W2, m, B, backend)
+    subroutine bloch_kernel(this, W, W2, m, B, backend, st)
         class(BlochExpOpT), intent(in) :: this
         integer, intent(in) :: m, backend
         complex(dp), intent(inout), contiguous :: W(:), W2(:)
         complex(dp), intent(in) :: B(:,:,0:)
-        call transform(this, W, W2, m, +1, backend)
+        integer, intent(out) :: st
+        call transform(this, W, W2, m, +1, backend, st)
+        if (st /= 0) return
         call apply_blocks(W, W2, m, this%Norb, this%Nc, B)
-        call transform(this, W, W2, m, -1, backend)
+        call transform(this, W, W2, m, -1, backend, st)
     end subroutine bloch_kernel
 
     subroutine apply_blocks(W, T, m, Norb, Nc, B)
@@ -701,18 +808,26 @@ contains
     end subroutine apply_blocks
 
     !> Unscaled 2D transform along each row of W (m x N, canonical order), sign +1 (e^{+i k.q})
-    !> or -1. W2 is scratch for the portable backend.
-    subroutine transform(this, W, W2, m, sgn, backend)
+    !> or -1. W2 is scratch for the portable backend. st /= 0 on failure, with ws%err set.
+    subroutine transform(this, W, W2, m, sgn, backend, st)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout), contiguous :: W(:), W2(:)
         integer, intent(in) :: m, sgn, backend
+        integer, intent(out) :: st
+#ifdef ALF_MKL_DFTI
+        integer :: ip
+#endif
+        st = 0
         if (this%Nc == 1) return
         if (backend == BLOCH_BACKEND_DFTI) then
 #ifdef ALF_MKL_DFTI
-            call transform_dfti(this%ws, W, m, this%Norb, this%L1, this%L2, sgn)
+            call dfti_plan(this%ws, m, this%Norb, this%L1, this%L2, ip, st)
+            if (st /= 0) return
+            call dfti_compute(this%ws%plans(ip)%h, W, sgn, st)
+            if (st /= 0) this%ws%err = 'DFTI compute failed: '//trim(DftiErrorMessage(st))
 #else
-            write(error_unit, *) 'BlochExpOpT: DFTI backend requested but not compiled in'
-            call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+            st = 1
+            this%ws%err = 'DFTI backend not compiled in'
 #endif
         elseif (sgn > 0) then
             call transform_portable(W, W2, m*this%Norb, this%L1, this%L2, this%tw1p, this%tw2p)
@@ -734,30 +849,30 @@ contains
     end subroutine transform_portable
 
 #ifdef ALF_MKL_DFTI
-    !> In place over the m*Norb interleaved (row, orbital) sequences of W: distance 1,
-    !> strides m*Norb along L1 and m*Norb*L1 along L2. One committed descriptor per m.
-    subroutine transform_dfti(ws, W, m, Norb, L1, L2, sgn)
-        type(BlochWork), intent(inout) :: ws
+    !> In place over the m*Norb interleaved (row, orbital) sequences: distance 1, strides
+    !> m*Norb along L1 and m*Norb*L1 along L2.
+    subroutine dfti_compute(h, W, sgn, st)
+        type(DFTI_DESCRIPTOR), pointer :: h
         complex(dp), intent(inout), contiguous :: W(:)
-        integer, intent(in) :: m, Norb, L1, L2, sgn
-        integer :: ip, st
-        ip = dfti_plan(ws, m, Norb, L1, L2)
+        integer, intent(in) :: sgn
+        integer, intent(out) :: st
         if (sgn > 0) then
-            st = DftiComputeBackward(ws%plans(ip)%h, W)
+            st = DftiComputeBackward(h, W)
         else
-            st = DftiComputeForward(ws%plans(ip)%h, W)
+            st = DftiComputeForward(h, W)
         endif
-        if (st /= 0) then
-            write(error_unit, *) 'BlochExpOpT: DFTI compute failed: ', trim(DftiErrorMessage(st))
-            call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
-        endif
-    end subroutine transform_dfti
+    end subroutine dfti_compute
 
-    integer function dfti_plan(ws, m, Norb, L1, L2) result(ip)
+    !> Index ip of the committed descriptor for m rows, created on first use. On failure
+    !> st /= 0, ws%err is set and no descriptor is left behind.
+    subroutine dfti_plan(ws, m, Norb, L1, L2, ip, st)
         type(BlochWork), intent(inout) :: ws
         integer, intent(in) :: m, Norb, L1, L2
+        integer, intent(out) :: ip, st
         type(BlochDftiPlan), allocatable :: tmp(:)
-        integer :: st, mn
+        type(DFTI_DESCRIPTOR), pointer :: h
+        integer :: mn, st2
+        st = 0
         do ip = 1, ws%nplans
             if (ws%plans(ip)%m == m) return
         enddo
@@ -769,63 +884,91 @@ contains
         endif
         ip = ws%nplans + 1
         mn = m*Norb
+        h => null()
         ! A length-1 axis is dropped; the remaining axis then has stride mn either way.
         if (L1 > 1 .and. L2 > 1) then
-            st = DftiCreateDescriptor(ws%plans(ip)%h, DFTI_DOUBLE, DFTI_COMPLEX, 2, [L1, L2])
-            if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_INPUT_STRIDES, [0, mn, mn*L1])
-            if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_OUTPUT_STRIDES, [0, mn, mn*L1])
+            st = DftiCreateDescriptor(h, DFTI_DOUBLE, DFTI_COMPLEX, 2, [L1, L2])
+            if (st == 0) st = DftiSetValue(h, DFTI_INPUT_STRIDES, [0, mn, mn*L1])
+            if (st == 0) st = DftiSetValue(h, DFTI_OUTPUT_STRIDES, [0, mn, mn*L1])
         else
-            st = DftiCreateDescriptor(ws%plans(ip)%h, DFTI_DOUBLE, DFTI_COMPLEX, 1, max(L1, L2))
-            if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_INPUT_STRIDES, [0, mn])
-            if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_OUTPUT_STRIDES, [0, mn])
+            st = DftiCreateDescriptor(h, DFTI_DOUBLE, DFTI_COMPLEX, 1, max(L1, L2))
+            if (st == 0) st = DftiSetValue(h, DFTI_INPUT_STRIDES, [0, mn])
+            if (st == 0) st = DftiSetValue(h, DFTI_OUTPUT_STRIDES, [0, mn])
         endif
-        if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_NUMBER_OF_TRANSFORMS, mn)
-        if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_INPUT_DISTANCE, 1)
-        if (st == 0) st = DftiSetValue(ws%plans(ip)%h, DFTI_OUTPUT_DISTANCE, 1)
-        if (st == 0) st = DftiCommitDescriptor(ws%plans(ip)%h)
+        if (st == 0) st = DftiSetValue(h, DFTI_NUMBER_OF_TRANSFORMS, mn)
+        if (st == 0) st = DftiSetValue(h, DFTI_INPUT_DISTANCE, 1)
+        if (st == 0) st = DftiSetValue(h, DFTI_OUTPUT_DISTANCE, 1)
+        if (st == 0) st = DftiCommitDescriptor(h)
         if (st /= 0) then
-            write(error_unit, *) 'BlochExpOpT: DFTI descriptor setup failed: ', trim(DftiErrorMessage(st))
-            call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+            ws%err = 'DFTI descriptor setup failed: '//trim(DftiErrorMessage(st))
+            if (associated(h)) st2 = DftiFreeDescriptor(h)
+            ip = 0
+            return
         endif
+        ws%plans(ip)%h => h
         ws%plans(ip)%m = m
         ws%nplans = ip
-    end function dfti_plan
+    end subroutine dfti_plan
 #endif
+
+    !> Frees the descriptors and the buffers, and the workspace itself.
+    subroutine free_workspace(ws)
+        type(BlochWork), pointer :: ws
+#ifdef ALF_MKL_DFTI
+        integer :: ip, st
+#endif
+        if (.not. associated(ws)) return
+#ifdef ALF_MKL_DFTI
+        do ip = 1, ws%nplans
+            st = DftiFreeDescriptor(ws%plans(ip)%h)
+        enddo
+#endif
+        deallocate(ws)
+        ws => null()
+    end subroutine free_workspace
 
     subroutine BlochExpOpT_lmult(this, arg, t)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout), dimension(:,:) :: arg
         integer, intent(in) :: t
+        integer :: st
         call require_ready(this, size(arg, 1), 'lmult')
         if (this%trivial) return
-        call apply_left(this, arg, this%bf, this%dh, this%dh, this%backend)
+        call apply_left(this, arg, this%bf, this%dh, this%dh, this%backend, st)
+        call require_ok(this, st, 'lmult')
     end subroutine BlochExpOpT_lmult
 
     subroutine BlochExpOpT_lmultinv(this, arg, t)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout), dimension(:,:) :: arg
         integer, intent(in) :: t
+        integer :: st
         call require_ready(this, size(arg, 1), 'lmultinv')
         if (this%trivial) return
-        call apply_left(this, arg, this%bi, this%dhi, this%dhi, this%backend)
+        call apply_left(this, arg, this%bi, this%dhi, this%dhi, this%backend, st)
+        call require_ok(this, st, 'lmultinv')
     end subroutine BlochExpOpT_lmultinv
 
     subroutine BlochExpOpT_rmult(this, arg, t)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout), dimension(:,:) :: arg
         integer, intent(in) :: t
+        integer :: st
         call require_ready(this, size(arg, 2), 'rmult')
         if (this%trivial) return
-        call apply_right(this, arg, this%bf, this%dh, this%dh, this%backend)
+        call apply_right(this, arg, this%bf, this%dh, this%dh, this%backend, st)
+        call require_ok(this, st, 'rmult')
     end subroutine BlochExpOpT_rmult
 
     subroutine BlochExpOpT_rmultinv(this, arg, t)
         class(BlochExpOpT), intent(in) :: this
         complex(dp), intent(inout), dimension(:,:) :: arg
         integer, intent(in) :: t
+        integer :: st
         call require_ready(this, size(arg, 2), 'rmultinv')
         if (this%trivial) return
-        call apply_right(this, arg, this%bi, this%dhi, this%dhi, this%backend)
+        call apply_right(this, arg, this%bi, this%dhi, this%dhi, this%backend, st)
+        call require_ok(this, st, 'rmultinv')
     end subroutine BlochExpOpT_rmultinv
 
     !> arg <- S arg S^-1 with the half step S = e^{g K/2} e^{g D/2}, so that S^dag S = E.
@@ -834,10 +977,13 @@ contains
         complex(dp), intent(inout), dimension(:,:) :: arg
         integer, intent(in) :: t1
         integer, optional, intent(in) :: t2
+        integer :: st
         call require_ready(this, min(size(arg, 1), size(arg, 2)), 'adjointaction')
         if (this%trivial) return
-        call apply_left(this, arg, this%bh, this%dh, this%one, this%backend)
-        call apply_right(this, arg, this%bhi, this%dhi, this%one, this%backend)
+        call apply_left(this, arg, this%bh, this%dh, this%one, this%backend, st)
+        call require_ok(this, st, 'adjointaction')
+        call apply_right(this, arg, this%bhi, this%dhi, this%one, this%backend, st)
+        call require_ok(this, st, 'adjointaction')
     end subroutine BlochExpOpT_adjointaction
 
     subroutine BlochExpOpT_dump(this)
@@ -848,18 +994,7 @@ contains
 
     subroutine BlochExpOpT_dealloc(this)
         class(BlochExpOpT), intent(inout) :: this
-#ifdef ALF_MKL_DFTI
-        integer :: ip, st
-#endif
-        if (associated(this%ws)) then
-#ifdef ALF_MKL_DFTI
-            do ip = 1, this%ws%nplans
-                st = DftiFreeDescriptor(this%ws%plans(ip)%h)
-            enddo
-#endif
-            deallocate(this%ws)
-        endif
-        this%ws => null()
+        call free_workspace(this%ws)
         if (allocated(this%perm)) deallocate(this%perm)
         if (allocated(this%dh)) deallocate(this%dh, this%dhi, this%one)
         if (allocated(this%bf)) deallocate(this%bf, this%bi, this%bh, this%bhi)
