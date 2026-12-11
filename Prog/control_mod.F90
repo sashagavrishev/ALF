@@ -106,6 +106,14 @@ module Control
     ! worth seeing -- a probe that quietly fell back on every chain is a probe
     ! that is not running, and a depth alone cannot show it.
     Character (Len=16), private, save :: Delay_depth_from = 'off'
+
+    ! Propagator choice for hopping operators that declared a cell geometry
+    ! (ALF_HOP_TRANSFORM). Nothing is written unless some operator opted in, so
+    ! Hop_opted stays 0 and info is unchanged for every other run.
+    Integer, private, save :: Hop_opted = 0, Hop_bloch = 0
+    Character (Len=32),  private, save :: Hop_transform = ''
+    Character (Len=32),  private, save :: Hop_transform_from = ''
+    Character (Len=256), private, save :: Hop_transform_note = ''
     Integer (Kind=kind(0.d0)),  private, save :: NC_Glob_up, ACC_Glob_up
     Integer (Kind=kind(0.d0)),  private, save :: NC_HMC_up, ACC_HMC_up
     Integer (Kind=kind(0.d0)),  private, save :: NC_Temp_up, ACC_Temp_up
@@ -288,6 +296,37 @@ module Control
         Delay_depth_used = k
         if (Present(source)) Delay_depth_from = source
       end Subroutine Control_set_delay_depth
+
+!--------------------------------------------------------------------
+!> @brief
+!> Record the hopping propagator chosen by Hop_mod_init, for the info file.
+!> @details
+!> transform names what is in use, source where the choice came from, n_bloch of
+!> n_opted opted-in operators use the Bloch transform, and note gives the reason
+!> for any fallback (empty if none). Set once at setup, not cleared by Control_init.
+!--------------------------------------------------------------------
+      Subroutine Control_set_hop_transform(transform, source, n_bloch, n_opted, note)
+        Implicit none
+        Character (Len=*), Intent(In) :: transform, source, note
+        Integer, Intent(In) :: n_bloch, n_opted
+        Hop_transform = transform
+        Hop_transform_from = source
+        Hop_bloch = n_bloch
+        Hop_opted = n_opted
+        Hop_transform_note = note
+      end Subroutine Control_set_hop_transform
+
+!> What Control_set_hop_transform recorded; n_opted = 0 if nothing was.
+      Subroutine Control_get_hop_transform(transform, source, n_bloch, n_opted, note)
+        Implicit none
+        Character (Len=*), Intent(Out) :: transform, source, note
+        Integer, Intent(Out) :: n_bloch, n_opted
+        transform = Hop_transform
+        source = Hop_transform_from
+        n_bloch = Hop_bloch
+        n_opted = Hop_opted
+        note = Hop_transform_note
+      end Subroutine Control_get_hop_transform
 
 !--------------------------------------------------------------------
 !> @brief
@@ -669,6 +708,13 @@ module Control
            Endif
            Write(50,*) ' Delay depth                : ', Delay_depth_used
            Write(50,*) ' Delay depth from           : ', Trim(Delay_depth_from)
+           If ( Hop_opted > 0 ) then
+              Write(50,*) ' Hopping transform          : ', Trim(Hop_transform)
+              Write(50,*) ' Hopping transform from     : ', Trim(Hop_transform_from)
+              Write(50,'(A,I0,A,I0)') '  Hopping transform operators: ', Hop_bloch, ' of ', Hop_opted
+              If ( len_trim(Hop_transform_note) > 0 ) &
+                   & Write(50,*) ' Hopping transform note     : ', Trim(Hop_transform_note)
+           Endif
 #ifdef ALF_INSTRUMENT
            ! Interprets a divergence between two builds as reassociation rather
            ! than as a bug: a proposal within rounding of its threshold can be

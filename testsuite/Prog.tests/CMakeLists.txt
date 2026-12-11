@@ -47,6 +47,7 @@ add_executable(42-delayed-probe-pick 42-delayed-probe-pick.F90)
 add_executable(43-delayed-probe-log 43-delayed-probe-log.F90)
 add_executable(44-lowrank-vertex 44-lowrank-vertex.F90)
 add_executable(46-bloch-hopping 46-bloch-hopping.F90)
+add_executable(47-hop-transform-select 47-hop-transform-select.F90)
 # set(operatorparts 1-copy-sel-rows 2-copy-sel-columns 3-opmult 4-opmultct 5-FillExpOps 6-opexpmult-1 6-opexpmult-2 7-opexpmultct-1 7-opexpmultct-2 9-Op-Phase 10-Op-mmultL 11-Op-mmultR 13-Op-Wrapup 14-Op-Wrapdo 21-Op-make 22-sl-mat-mults)
 set(operatorparts 9-Op-Phase 10-Op-mmultL 11-Op-mmultR 13-Op-Wrapup 14-Op-Wrapdo 21-Op-make 22-sl-mat-mults 26-Test-Polymorphic-Fortran 27-Op-mmultL-m1.F90 28-Op-validate 29-Op-validate-hermitian-fail 30-Op-validate-type-fail 31-Op-validate-projector-fail 32-Op-validate-1x1-fail 33-Op-equal 34-Op-V-symm-pass 35-Op-V-symm-fail 37-delayed-wrap 44-lowrank-vertex 45-Op-V-symm-support 46-bloch-hopping)
 set(cgr2_2tests 16-get-blocks 17-solve-extended-system)
@@ -62,6 +63,21 @@ target_link_libraries(${iter} ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/Operator_mo
 endforeach(iter)
 # Ahead of LIB_LIST, so a linker that scans archives once still resolves these objects.
 target_link_libraries(46-bloch-hopping ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/BlochExpOpT_mod.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/OpTTypes_mod.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/ContainerElementBase_mod.o)
+
+# Hop_mod reads Op_T and the flavours from Hamiltonian_main, which pulls in every
+# Hamiltonian, so this test links the whole program but main.o.
+file(GLOB hop_select_objs ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/*.o ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/Hamiltonians/*.o)
+list(FILTER hop_select_objs EXCLUDE REGEX "/main\\.o$")
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/Hop_mod.o)
+  message(FATAL_ERROR "47-hop-transform-select needs the program objects: build ALF before configuring the testsuite")
+endif()
+target_link_libraries(47-hop-transform-select ${hop_select_objs})
+target_include_directories(47-hop-transform-select PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/)
+target_include_directories(47-hop-transform-select PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../Libraries/Modules/)
+foreach(iflag ${FLAG_LIST})
+  target_compile_options(47-hop-transform-select PRIVATE ${iflag})
+endforeach(iflag)
+target_link_libraries(47-hop-transform-select ${LIB_LIST})
 
 foreach(iter ${delayedtests})
 target_link_libraries(${iter} ${CMAKE_CURRENT_SOURCE_DIR}/../../Prog/delayed_update_mod.o)
@@ -196,6 +212,24 @@ add_test(46-bloch-hopping 46-bloch-hopping)
 add_test(46-bloch-hopping-bound 46-bloch-hopping bound)
 set_tests_properties(46-bloch-hopping-bound PROPERTIES
                      PASS_REGULAR_EXPRESSION "largest projector index")
+
+# One run per ALF_HOP_TRANSFORM value; the argument is the mode the run must see.
+# Mixed case checks that the value is read case-insensitively, and an empty value is auto.
+foreach(case "dense;Dense;dense" "fft;fft;fft" "fft-upper;FFT;fft" "auto-empty;;auto" "auto-upper;AUTO;auto")
+  list(GET case 0 name)
+  list(GET case 1 value)
+  list(GET case 2 expect)
+  add_test(47-hop-transform-select-${name} 47-hop-transform-select ${expect})
+  set_tests_properties(47-hop-transform-select-${name} PROPERTIES ENVIRONMENT "ALF_HOP_TRANSFORM=${value}")
+endforeach()
+# A forced fft must stop on an operator the element refuses, not run it dense.
+add_test(47-hop-transform-select-refuse 47-hop-transform-select refuse)
+set_tests_properties(47-hop-transform-select-refuse PROPERTIES ENVIRONMENT "ALF_HOP_TRANSFORM=fft"
+                     PASS_REGULAR_EXPRESSION "cannot use the Bloch transform: off-diagonal part of Op%O is not block circulant")
+# Any other value stops the run.
+add_test(47-hop-transform-select-invalid 47-hop-transform-select dense)
+set_tests_properties(47-hop-transform-select-invalid PROPERTIES ENVIRONMENT "ALF_HOP_TRANSFORM=sparse"
+                     PASS_REGULAR_EXPRESSION "ALF_HOP_TRANSFORM must be one of dense, fft or auto, got \"sparse\"")
 
 # The real probe, so the choice it makes is the machine's; the test checks only
 # what holds either way.
