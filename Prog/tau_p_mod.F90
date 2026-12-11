@@ -233,13 +233,12 @@
 
            NTAU1 = NTAU + 1
            If (Symm) then
-              Call Hop_mod_Symm(G00UP_T,G00UP,Thtrot + 1)
+              ! G00UP_T is the value computed before the loop: G00UP is not changed inside it.
               Call Hop_mod_Symm(GTTUP_T,GTTUP,nt1)
               Call Hop_mod_Symm(G0TUP_T,G0TUP,Thtrot + 1,nt1)
               Call Hop_mod_Symm(GT0UP_T,GT0UP,nt1,Thtrot + 1)
               !call reconstruction of non-calculated flavor blocks
               If (reconstruction_needed) then
-                  Call ham%GR_reconstruction( G00UP_T )
                   Call ham%GR_reconstruction( GTTUP_T )
                   Call ham%GRT_reconstruction( GT0UP_T, G0TUP_T )
               endif
