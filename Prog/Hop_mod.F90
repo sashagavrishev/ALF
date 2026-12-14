@@ -55,6 +55,7 @@
       Use ContainerElementBase_mod
       Use OpTTypes_mod
       Use OpT_time_dependent_mod
+      Use BlochExpOpT_mod
       Use Control
       use iso_fortran_env, only: output_unit, error_unit
 
@@ -65,12 +66,12 @@
       ! Wall-clock accounting for the hopping propagator; see Control_hop.
       !
       ! Deliberately *not* sampled, unlike the Green's-function update timer.
-      ! There are ~19 applications per time slice against ~3*Ndim accepted
-      ! updates, and each one propagates the whole Ndim x Ndim matrix, so a
-      ! clock read costs a few parts in 10^5 here where it cost a percent in
-      ! upgrade_mod. Copying the sampling machinery would buy nothing and add a
-      ! stride that could alias. ALF_HOP_TIMER=0 disables the timing outright,
-      ! for a run that wants the counters untouched.
+      ! There are a handful of applications per time slice against O(Ndim)
+      ! accepted updates, and each one propagates a whole Ndim-row matrix, so a
+      ! clock read is negligible here where it was not in upgrade_mod. Copying
+      ! the sampling machinery would buy nothing and add a stride that could
+      ! alias. ALF_HOP_TIMER=0 disables the timing outright, for a run that
+      ! wants the counters untouched.
       !
       ! The bracket covers the loop over Op_T and nothing else, so it measures
       ! exactly what a different propagator representation would replace -- a
@@ -85,6 +86,22 @@
       ! would need this per thread.
       Integer, private, save :: hop_timer = -1
       Integer (Kind=Kind(0.d0)), private, save :: hop_c0
+
+      ! ALF_HOP_TRANSFORM, for operators that declared a cell geometry
+      ! (Op_set_cell_geometry); every other operator takes the dense elements in
+      ! every mode. Values, case-insensitive:
+      !   dense  never the Bloch element;
+      !   fft    the Bloch element for every such operator (DFTI backend where compiled,
+      !          else portable); an operator it refuses stops the run;
+      !   auto   (unset or empty) the Bloch element only on DFTI builds and for
+      !          Op%N >= hop_transform_min_n, dense otherwise or when refused.
+      Integer, parameter, public :: HOP_TRANSFORM_DENSE = 0, HOP_TRANSFORM_FFT = 1, HOP_TRANSFORM_AUTO = 2
+      Integer, private, save :: hop_transform_mode = -1
+      ! Below this operator dimension the dense multiply is faster, so auto keeps it.
+      Integer, parameter, public :: hop_transform_min_n = 128
+      ! Selection tally of the current Hop_mod_init, for the info file.
+      Integer, private, save :: n_opted = 0, n_bloch = 0, n_dfti = 0, n_portable = 0
+      Character (len=256), private, save :: hop_note = ''
 
       Contains
 
@@ -112,6 +129,9 @@
             Class(RealExpOpT), pointer :: realexp => null()
             Class(OpT_time_dependent), pointer :: time_dependent => null()
             
+            if (Op_has_cell_geometry(op)) then
+                if (bloch_selected(ExpOpT_vec, op)) return
+            endif
             if (op%get_g_t_alloc()) then
                 allocate(time_dependent)
                 call time_dependent%init(op,symm)
@@ -130,6 +150,175 @@
                     endif
             endif
         end subroutine
+
+!--------------------------------------------------------------------
+!> @brief
+!> For an operator that declared its cell geometry: push a BlochExpOpT and return
+!> .true. if ALF_HOP_TRANSFORM and the operator allow it, else return .false. for
+!> the dense branches. A refusal under fft stops the run; under auto it is noted.
+!--------------------------------------------------------------------
+        logical function bloch_selected(ExpOpT_vec, op)
+            use runtime_error_mod
+            implicit none
+            Type(DynamicMatrixArray), intent(inout) :: ExpOpT_vec
+            Type(Operator), intent(in) :: op
+
+            Class(BlochExpOpT), pointer :: bloch => null()
+            logical :: applicable
+            character(len=200) :: reason
+            integer :: backend
+
+            bloch_selected = .false.
+            n_opted = n_opted + 1
+            select case (hop_transform_mode)
+            case (HOP_TRANSFORM_FFT)
+                backend = BLOCH_BACKEND_AUTO
+            case (HOP_TRANSFORM_AUTO)
+                if (.not. Hop_mod_auto_candidate(op%N, bloch_dfti_compiled(), reason)) then
+                    call note(trim(reason))
+                    return
+                endif
+                ! The portable backend is used only when forced, so ask for DFTI outright.
+                backend = BLOCH_BACKEND_DFTI
+            case default
+                return
+            end select
+
+            allocate(bloch)
+            call bloch%init(op, op%cell_L1, op%cell_L2, op%cell_Norb, applicable, reason, backend)
+            if (.not. applicable) then
+                deallocate(bloch)
+                if (hop_transform_mode == HOP_TRANSFORM_FFT) then
+                    write(error_unit, '(A)') ' Hop_mod_init: ALF_HOP_TRANSFORM=fft, but an operator that declared its '// &
+                         & 'cell geometry cannot use the Bloch transform: '//trim(reason)
+                    call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+                endif
+                call note('refused: '//trim(reason))
+                return
+            endif
+            if (len_trim(reason) > 0) call note(trim(reason))
+            call ExpOpT_vec%pushback(bloch)
+            n_bloch = n_bloch + 1
+            if (bloch%backend == BLOCH_BACKEND_DFTI) then
+                n_dfti = n_dfti + 1
+            else
+                n_portable = n_portable + 1
+            endif
+            bloch_selected = .true.
+        contains
+            !> Keeps the first reason only.
+            subroutine note(text)
+                character(len=*), intent(in) :: text
+                if (len_trim(hop_note) == 0) hop_note = text
+            end subroutine note
+        end function bloch_selected
+
+!--------------------------------------------------------------------
+!> @brief
+!> Whether auto tries the Bloch element on an opted-in operator of dimension n,
+!> given whether DFTI is compiled in; reason says why not.
+!--------------------------------------------------------------------
+        logical function Hop_mod_auto_candidate(n, dfti, reason)
+            implicit none
+            integer, intent(in) :: n
+            logical, intent(in) :: dfti
+            character(len=*), intent(out) :: reason
+            reason = ''
+            Hop_mod_auto_candidate = .false.
+            if (n < hop_transform_min_n) then
+                reason = 'operator dimension below the auto threshold'
+            elseif (.not. dfti) then
+                reason = 'no MKL DFTI backend in this build'
+            else
+                Hop_mod_auto_candidate = .true.
+            endif
+        end function Hop_mod_auto_candidate
+
+!--------------------------------------------------------------------
+!> @brief
+!> ALF_HOP_TRANSFORM as a mode, read once. Unset or empty is auto; any value
+!> other than dense, fft or auto (in any case) stops the run.
+!--------------------------------------------------------------------
+        subroutine hop_transform_read_env()
+            use runtime_error_mod
+            implicit none
+            character(len=32) :: text
+            integer :: length, status
+
+            if (hop_transform_mode >= 0) return
+            hop_transform_mode = HOP_TRANSFORM_AUTO
+            call get_environment_variable("ALF_HOP_TRANSFORM", text, length, status)
+            if (status == 1 .or. length == 0) return
+            if (status == 0) then
+                select case (str_to_lower(trim(adjustl(text(1:length)))))
+                case ('dense')
+                    hop_transform_mode = HOP_TRANSFORM_DENSE
+                case ('fft')
+                    hop_transform_mode = HOP_TRANSFORM_FFT
+                case ('auto')
+                    hop_transform_mode = HOP_TRANSFORM_AUTO
+                case default
+                    status = -2
+                end select
+            endif
+            if (status /= 0) then
+                write(error_unit, '(A)') ' ALF_HOP_TRANSFORM must be one of dense, fft or auto, got "'//trim(text)//'"'
+                call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
+            endif
+        contains
+            pure function str_to_lower(t) result(low)
+                character(len=*), intent(in) :: t
+                character(len=len(t)) :: low
+                integer :: i, c
+                low = t
+                do i = 1, len(t)
+                    c = iachar(t(i:i))
+                    if (c >= iachar('A') .and. c <= iachar('Z')) low(i:i) = achar(c + 32)
+                enddo
+            end function str_to_lower
+        end subroutine hop_transform_read_env
+
+!--------------------------------------------------------------------
+!> @brief
+!> Whether Op_T(nc, nf) is propagated by the Bloch element (after Hop_mod_init).
+!--------------------------------------------------------------------
+        logical function Hop_mod_is_bloch(nc, nf)
+            implicit none
+            integer, intent(in) :: nc, nf
+            class(ContainerElementBase), pointer :: el
+            el => ExpOpT_vec(nf)%at(nc)
+            select type (el)
+            class is (BlochExpOpT)
+                Hop_mod_is_bloch = .true.
+            class default
+                Hop_mod_is_bloch = .false.
+            end select
+        end function Hop_mod_is_bloch
+
+!> Hand the selection tally to Control for the info file, when any operator opted in.
+        subroutine hop_transform_report()
+            implicit none
+            character(len=32) :: what, source
+            if (n_opted == 0) return
+            if (n_bloch == 0) then
+                what = 'dense'
+            elseif (n_portable == 0) then
+                what = 'Bloch (DFTI)'
+            elseif (n_dfti == 0) then
+                what = 'Bloch (portable)'
+            else
+                what = 'Bloch (DFTI and portable)'
+            endif
+            select case (hop_transform_mode)
+            case (HOP_TRANSFORM_DENSE)
+                source = 'ALF_HOP_TRANSFORM=dense'
+            case (HOP_TRANSFORM_FFT)
+                source = 'ALF_HOP_TRANSFORM=fft'
+            case default
+                source = 'auto'
+            end select
+            call Control_set_hop_transform(trim(what), trim(source), n_bloch, n_opted, trim(hop_note))
+        end subroutine hop_transform_report
         
       
 !--------------------------------------------------------------------
@@ -153,6 +342,13 @@
              CALL Terminate_on_error(ERROR_GENERIC,__FILE__,__LINE__)
           Endif
 
+          call hop_transform_read_env()
+          n_opted = 0
+          n_bloch = 0
+          n_dfti = 0
+          n_portable = 0
+          hop_note = ''
+
           allocate(ExpOpT_vec(N_FL))
 
           do nf = 1,N_FL
@@ -161,6 +357,8 @@
                 call OpT_postprocess(ExpOpT_vec(nf), Op_T(nc, nf))
              enddo
           enddo
+
+          call hop_transform_report()
 
         end subroutine Hop_mod_init
 
