@@ -2,12 +2,12 @@
 #
 # ALF_OPERATOR_DUMP writes the operators a Hamiltonian sets up to operators.h5.
 #
-# Each parameter set runs from the same seeds with the switch unset, 0, -1,
-# "FALSE", 1 and "True". The dump only reads the operators, so the configuration
-# left behind must be identical in all of them, and only 1 and "True" may leave an
-# operators.h5, whose content check_operator_dump.py then checks against the
-# stock model (it needs Python with numpy and h5py). Any other value must stop
-# the run with a message naming the switch.
+# Each parameter set runs from the same seeds with the switch unset, 0, "FALSE",
+# 1, " True " and "yes". The dump only reads the operators, so the configuration
+# left behind must be identical in all of them, and only 1, " True " and "yes"
+# may leave an operators.h5, whose content check_operator_dump.py then checks
+# against the stock model (it needs Python with numpy and h5py). Any value that
+# is not a boolean must stop the run with a message naming the switch.
 #
 # As in delayed_vs_immediate.sh, an HDF5 build's confout_0.h5 is compared
 # with h5diff. A build without HDF5 cannot write the dump; there the switch
@@ -32,7 +32,7 @@ status=0
 skipped=0
 
 for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
-   for arm in unset off neg false on true; do
+   for arm in unset off false on true yes; do
       dir="$work/$model.$arm"
       rm -rf "$dir"
       mkdir -p "$dir"
@@ -41,10 +41,10 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
       case "$arm" in
          unset) unset ALF_OPERATOR_DUMP || true ;;
          off)   ALF_OPERATOR_DUMP=0 ; export ALF_OPERATOR_DUMP ;;
-         neg)   ALF_OPERATOR_DUMP=-1 ; export ALF_OPERATOR_DUMP ;;
          false) ALF_OPERATOR_DUMP=FALSE ; export ALF_OPERATOR_DUMP ;;
          on)    ALF_OPERATOR_DUMP=1 ; export ALF_OPERATOR_DUMP ;;
          true)  ALF_OPERATOR_DUMP=" True " ; export ALF_OPERATOR_DUMP ;;
+         yes)   ALF_OPERATOR_DUMP=yes ; export ALF_OPERATOR_DUMP ;;
       esac
       ( cd "$dir" && "$exe" > run.log 2>&1 ) || {
          echo "FAIL: $model/$arm did not run; tail of $dir/run.log:"
@@ -54,7 +54,7 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
    done
    unset ALF_OPERATOR_DUMP || true
 
-   for arm in unset off neg false; do
+   for arm in unset off false; do
       if [ -e "$work/$model.$arm/operators.h5" ]; then
          echo "FAIL: $model: operators.h5 written with the switch $arm"
          status=1
@@ -65,7 +65,7 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
    if [ ! -f "$work/$model.unset/$conf" ] && [ -f "$work/$model.unset/$conf.h5" ]; then
       conf=confout_0.h5
    fi
-   for arm in off neg false on true; do
+   for arm in off false on true yes; do
       a="$work/$model.unset/$conf"
       b="$work/$model.$arm/$conf"
       if [ ! -f "$a" ] || [ ! -f "$b" ]; then
@@ -94,10 +94,12 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
       fi
    done
 
-   if [ "$conf" != confout_0 ] && [ ! -f "$work/$model.true/operators.h5" ]; then
-      echo "FAIL: $model: no operators.h5 with the switch \"True\""
-      status=1
-   fi
+   for arm in true yes; do
+      if [ "$conf" != confout_0 ] && [ ! -f "$work/$model.$arm/operators.h5" ]; then
+         echo "FAIL: $model: no operators.h5 with the switch $arm"
+         status=1
+      fi
+   done
 
    on="$work/$model.on"
    if [ "$conf" = confout_0 ]; then
@@ -127,7 +129,7 @@ for model in plain_vanilla plain_vanilla_adiabatic hubbard_projector; do
 done
 
 # A malformed value stops the run before any sweep and says why.
-for bad in yes 1.5 "1 2" on 99999999999 1111111111111111111111111111111111111111; do
+for bad in 1.5 "1 2" 2 -1 maybe 99999999999 1111111111111111111111111111111111111111; do
    dir="$work/bad"
    rm -rf "$dir"
    mkdir -p "$dir"

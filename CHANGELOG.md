@@ -1,5 +1,32 @@
 # Log of backward compatibility changes and critical bugs
 
+### 2026-12-20 One grammar for the ALF_* environment switches
+Author: A. Gavrishev <br>
+Fork-local.
+
+The fork's runtime switches are now read by one module, `Prog/env_mod.F90`, with one grammar. A value is
+compared without surrounding blanks and in any case; unset or blank means the default. Booleans are
+`0`/`off`/`false`/`no` or `1`/`on`/`true`/`yes`; integers are an optional sign and decimal digits; keywords are
+a fixed list. Any other value, or one longer than 64 characters, stops the run with a message naming the
+variable.
+
+| Variable | Kind | Default |
+|---|---|---|
+| `ALF_DELAY_K` | `auto`, `formula` or an integer >= 0 | `0` (off) |
+| `ALF_LOWRANK_VERTEX` | boolean | on |
+| `ALF_INSTRUMENT` | boolean | off |
+| `ALF_HOP_TIMER` | boolean | on |
+| `ALF_UPDATE_SAMPLE` | integer >= 0 | `61` |
+| `ALF_HOP_TRANSFORM` | `dense`, `fft` or `auto` | `auto` |
+| `ALF_OPERATOR_DUMP` | boolean | off |
+
+Values that used to fall back silently now stop the run: a negative, unreadable or over-long `ALF_DELAY_K`
+(previously delays off), an `ALF_INSTRUMENT` other than a boolean (previously any nonzero integer was on, so
+`-1` or `2` must become `1`), likewise an `ALF_HOP_TIMER` other than a boolean, a negative or unreadable
+`ALF_UPDATE_SAMPLE` (previously clamped or the default), and a negative `ALF_OPERATOR_DUMP` (previously off); `ALF_OPERATOR_DUMP` now
+also takes `yes`/`on`/`no`/`off`, but no longer integers other than `0` and `1`. `instrument_env` is
+removed: code outside ALF reads its switches with `env_logical`, `env_integer` or `env_keyword`.
+
 ### 2026-09-02 NBin and CPU_MAX are both bounds
 Author: A. Gavrishev <br>
 Fork-local: proposed as [#648](https://github.com/ALF-QMC/ALF/pull/648) and closed, since

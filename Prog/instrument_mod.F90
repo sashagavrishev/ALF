@@ -29,10 +29,12 @@
 !--------------------------------------------------------------------
 Module Instrument_mod
 
+  use env_mod, only: env_logical
+
   Implicit none
 
   private
-  public :: instrument_on, instrument_env
+  public :: instrument_on
 
   ! -1 until first read; 0/1 thereafter.
   Integer, private, save :: master = -1
@@ -41,53 +43,18 @@ Contains
 
 !--------------------------------------------------------------------
 !> @brief
-!> Whether the instrumentation is enabled. Reads ALF_INSTRUMENT once.
-!> Unset, empty or "0" is off, which is the default.
+!> Whether the instrumentation is enabled. Reads ALF_INSTRUMENT, a boolean
+!> (default off), once.
 !--------------------------------------------------------------------
   Logical function instrument_on()
     Implicit none
-    Character(len=32) :: text
-    Integer           :: length, status, value, ios
 
     if (master < 0) then
        master = 0
-       call get_environment_variable("ALF_INSTRUMENT", text, length, status)
-       if (status == 0 .and. length > 0) then
-          read(text(1:length), *, iostat=ios) value
-          if (ios == 0 .and. value /= 0) master = 1
-       endif
+       if (env_logical("ALF_INSTRUMENT", .false.)) master = 1
     endif
     instrument_on = master > 0
 
   end function instrument_on
-
-!--------------------------------------------------------------------
-!> @brief
-!> Integer-valued refinement of the master switch, e.g. ALF_UPDATE_SAMPLE.
-!>
-!> @details
-!> Returns default when the variable is unset or unparsable, so a typo
-!> degrades to the documented behaviour rather than to zero. Callers cache
-!> the result themselves; this does not, because each has its own default.
-!>
-!> @param[in] name     Environment variable to read.
-!> @param[in] default  Value when unset or unparsable.
-!> @param[in] minimum  Lower clamp on an otherwise valid value.
-!--------------------------------------------------------------------
-  Integer function instrument_env(name, default, minimum)
-    Implicit none
-    Character(len=*), Intent(In) :: name
-    Integer,          Intent(In) :: default, minimum
-    Character(len=32) :: text
-    Integer           :: length, status, value, ios
-
-    instrument_env = default
-    call get_environment_variable(name, text, length, status)
-    if (status == 0 .and. length > 0) then
-       read(text(1:length), *, iostat=ios) value
-       if (ios == 0) instrument_env = max(value, minimum)
-    endif
-
-  end function instrument_env
 
 end Module Instrument_mod

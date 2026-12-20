@@ -17,12 +17,13 @@
 !   * Op_Wrap_panels vs the explicit wrap on the low-rank operator (test 37's check);
 !   * that Op_set picks the path only where it should (full rank, diagonal, type 0),
 !     and leaves U whole where it does, so Op_exp matches the dense operator's;
-!   * how ALF_LOWRANK_VERTEX's value is read (op_lowrank_env_mode).
+!   * how ALF_LOWRANK_VERTEX's value is read (env_parse_logical).
 
 Program LowrankVertex
 
    Use Operator_mod
    Use Fields_mod
+   Use env_mod, only: env_parse_logical
 
    Implicit None
 
@@ -274,8 +275,13 @@ Contains
    Subroutine env_case(text, expected)
       Character (Len=*), Intent(In) :: text
       Integer, Intent(In) :: expected
-      If (op_lowrank_env_mode(text) /= expected) Then
-         Write (*,*) "ALF_LOWRANK_VERTEX='", text, "' read as", op_lowrank_env_mode(text), &
+      Logical :: ok, value
+      Integer :: mode
+      Call env_parse_logical(text, value, ok)
+      mode = -1
+      If (ok) mode = merge(1, 0, value)
+      If (mode /= expected) Then
+         Write (*,*) "ALF_LOWRANK_VERTEX='", text, "' read as", mode, &
             &        " expected", expected
          nfail = nfail + 1
       End If

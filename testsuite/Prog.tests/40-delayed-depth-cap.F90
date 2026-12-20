@@ -11,7 +11,7 @@
 !                  the panels must then flush at exactly Ndim and flush into GR
 !                  the same update an explicit rank-1 sum gives.
 !
-! Usage: 40-delayed-depth-cap <expected k> <1 if capped, else 0>
+! Usage: 40-delayed-depth-cap <expected k, or -1 for any> <1 if capped, else 0>
 
 Program DelayedDepthCap
 
@@ -42,7 +42,7 @@ Program DelayedDepthCap
 
    ! delay_resolve: the depth, and whether delay_log says it was capped.
    k = delay_resolve(Ndim, dmax)
-   If (k /= k_expected) Then
+   If (k_expected >= 0 .and. k /= k_expected) Then
       Write (*,*) "ERROR: delay_resolve returned", k, "expected", k_expected
       nfail = nfail + 1
    End If

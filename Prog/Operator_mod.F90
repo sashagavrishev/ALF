@@ -46,6 +46,7 @@ Module Operator_mod
   Use MyMats
   Use Fields_mod
   Use runtime_error_mod
+  Use env_mod, only: env_logical
   Use iso_fortran_env, only: error_unit
   Use Natural_Constants, only: Eps_machine, Eps_small
   
@@ -102,7 +103,7 @@ Module Operator_mod
      procedure  :: get_g_t_alloc => operator_get_g_t_alloc     !>    External access to   private  logical  variable g_t_alloc
   end type Operator
 
-  !> -1: read ALF_LOWRANK_VERTEX at the first Op_set (unset or nonzero: on); 0 off; 1 on.
+  !> -1: read ALF_LOWRANK_VERTEX (a boolean, default on) at the first Op_set; 0 off; 1 on.
   Integer :: Op_lowrank_mode = -1
 
 
@@ -1211,52 +1212,19 @@ Contains
 !> @brief
 !> Whether Op_set gives the operator the low-rank path: a non-diagonal HS vertex
 !> (type >= 1) of rank under half its width, where it is cheaper than the dense
-!> Op%N x Op%N products. ALF_LOWRANK_VERTEX (op_lowrank_env_mode) can turn it off.
+!> Op%N x Op%N products. ALF_LOWRANK_VERTEX (a boolean, default on) can turn it off.
 !--------------------------------------------------------------------
   logical function op_lowrank_wanted(Op)
     Implicit none
     Type (Operator), intent(in) :: Op
-    Character (len=32) :: text
-    Integer :: length, status
 
     if (Op_lowrank_mode < 0) then
-       Op_lowrank_mode = 1
-       call get_environment_variable("ALF_LOWRANK_VERTEX", text, length, status)
-       if (status /= 1 .and. length > 0) then
-          if (status == 0) Op_lowrank_mode = op_lowrank_env_mode(text(1:length))
-          if (status /= 0 .or. Op_lowrank_mode < 0) then
-             Write(error_unit, '(A)') ' ALF_LOWRANK_VERTEX must be one of 0/off/false/no or 1/on/true/yes, got "' &
-                  & // trim(text) // '"'
-             Call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
-          endif
-       endif
+       Op_lowrank_mode = 0
+       if (env_logical("ALF_LOWRANK_VERTEX", .true.)) Op_lowrank_mode = 1
     endif
     op_lowrank_wanted = Op_lowrank_mode == 1 .and. Op%type >= 1 .and. .not. Op%diag &
          &              .and. Op%N > 1 .and. Op%N_non_zero >= 1 .and. 2*Op%N_non_zero < Op%N
   end function op_lowrank_wanted
-
-!> ALF_LOWRANK_VERTEX's value as a mode: 0 off (0, off, false, no), 1 on (1, on, true,
-!> yes), -1 for anything else; case and surrounding blanks are ignored.
-  integer function op_lowrank_env_mode(text)
-    Implicit none
-    Character (len=*), intent(in) :: text
-    Character (len=len(text)) :: low
-    Integer :: i, c
-
-    low = adjustl(text)
-    do i = 1, len(low)
-       c = iachar(low(i:i))
-       if (c >= iachar('A') .and. c <= iachar('Z')) low(i:i) = achar(c + 32)
-    enddo
-    select case (trim(low))
-    case ('0', 'off', 'false', 'no')
-       op_lowrank_env_mode = 0
-    case ('1', 'on', 'true', 'yes')
-       op_lowrank_env_mode = 1
-    case default
-       op_lowrank_env_mode = -1
-    end select
-  end function op_lowrank_env_mode
 
 !> Householder QR of V = Op%U(:,1:N_non_zero) in compact WY form, Q = I - HY HT HY^dag,
 !> and the start of P when it is a contiguous ascending run (0 otherwise). U is left

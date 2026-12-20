@@ -49,7 +49,8 @@
 
       Use Hamiltonian_main
       Use Operator_mod
-      Use Instrument_mod, only: instrument_on, instrument_env
+      Use Instrument_mod, only: instrument_on
+      Use env_mod, only: env_logical, env_keyword
       Use Random_wrap
       Use DynamicMatrixArray_mod
       Use ContainerElementBase_mod
@@ -240,42 +241,17 @@
 !> other than dense, fft or auto (in any case) stops the run.
 !--------------------------------------------------------------------
         subroutine hop_transform_read_env()
-            use runtime_error_mod
             implicit none
-            character(len=32) :: text
-            integer :: length, status
 
             if (hop_transform_mode >= 0) return
-            hop_transform_mode = HOP_TRANSFORM_AUTO
-            call get_environment_variable("ALF_HOP_TRANSFORM", text, length, status)
-            if (status == 1 .or. length == 0) return
-            if (status == 0) then
-                select case (str_to_lower(trim(adjustl(text(1:length)))))
-                case ('dense')
-                    hop_transform_mode = HOP_TRANSFORM_DENSE
-                case ('fft')
-                    hop_transform_mode = HOP_TRANSFORM_FFT
-                case ('auto')
-                    hop_transform_mode = HOP_TRANSFORM_AUTO
-                case default
-                    status = -2
-                end select
-            endif
-            if (status /= 0) then
-                write(error_unit, '(A)') ' ALF_HOP_TRANSFORM must be one of dense, fft or auto, got "'//trim(text)//'"'
-                call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
-            endif
-        contains
-            pure function str_to_lower(t) result(low)
-                character(len=*), intent(in) :: t
-                character(len=len(t)) :: low
-                integer :: i, c
-                low = t
-                do i = 1, len(t)
-                    c = iachar(t(i:i))
-                    if (c >= iachar('A') .and. c <= iachar('Z')) low(i:i) = achar(c + 32)
-                enddo
-            end function str_to_lower
+            select case (env_keyword("ALF_HOP_TRANSFORM", [character(5) :: 'dense', 'fft', 'auto'], 3))
+            case (1)
+                hop_transform_mode = HOP_TRANSFORM_DENSE
+            case (2)
+                hop_transform_mode = HOP_TRANSFORM_FFT
+            case default
+                hop_transform_mode = HOP_TRANSFORM_AUTO
+            end select
         end subroutine hop_transform_read_env
 
 !--------------------------------------------------------------------
@@ -365,13 +341,15 @@
 !--------------------------------------------------------------------
 !> @brief
 !> Whether the hopping propagator is timed. Off unless ALF_INSTRUMENT is
-!> on; ALF_HOP_TIMER=0 then disables it independently.
+!> on; ALF_HOP_TIMER, a boolean (default on), then disables it independently.
 !--------------------------------------------------------------------
         Logical function hop_timing()
           Implicit none
           if (hop_timer < 0) then
              hop_timer = 0
-             if (instrument_on()) hop_timer = instrument_env("ALF_HOP_TIMER", 1, 0)
+             if (instrument_on()) then
+                if (env_logical("ALF_HOP_TIMER", .true.)) hop_timer = 1
+             endif
           endif
           hop_timing = hop_timer > 0
         end function hop_timing
