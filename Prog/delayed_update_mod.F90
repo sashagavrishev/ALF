@@ -85,6 +85,7 @@ module delayed_update_mod
 
    use operator_mod
    use runtime_error_mod
+   use env_mod, only: env_keyword
    use iso_fortran_env, only: error_unit
 
    implicit none
@@ -170,10 +171,10 @@ contains
 !> Resolve the delay depth for this run; 0 when the delayed update is disabled.
 !>
 !> @details
-!> Reads ALF_DELAY_K, case-insensitively:
+!> Reads ALF_DELAY_K through env_keyword (case-insensitive; any value but
+!> those below terminates the run):
 !>
-!>    - unset, empty, "0", negative, unreadable or over 32 characters: delay
-!>      off, with the reason in delay_log
+!>    - unset, empty or "0": delay off
 !>    - a positive integer: used verbatim up to Ndim, capped there
 !>    - "formula": delay_formula, k ~ sqrt(2*Ndim)
 !>    - "auto": delay_probe times the flush and panel costs at this Ndim and
@@ -205,45 +206,24 @@ contains
 
       integer, intent(in) :: Ndim
       integer, intent(in) :: dmax  ! largest rank one update appends, for "auto"
-      character (Len=32) :: text   ! ALF_DELAY_K as the environment gave it
-      character (Len=32) :: word   ! the same, trimmed and lower-cased
-      integer :: length, status    ! from get_environment_variable
+      character (Len=32) :: word   ! scratch for the capped/floor notes
       integer :: value             ! the depth, where the request was a number
-      integer :: i
 
       k_request      = 0
       k_request_text = '<unset>'
       delay_source   = 'off'
 
-      call get_environment_variable("ALF_DELAY_K", text, length, status)
-      if (status == -1) then
-         ! Longer than text holds: turn delays off, but say so.
-         k_request_text = '<too long>'
-      else if (status == 0 .and. length > 0) then
-         word           = trim(adjustl(text(1:length)))
-         k_request_text = word
-         ! Capitalisation agnostic
-         do i = 1, len_trim(word)
-            if (word(i:i) >= 'A' .and. word(i:i) <= 'Z') &
-            &  word(i:i) = achar(iachar(word(i:i)) + 32)
-         enddo
-         select case (word)
-          case ('auto')
-            k_request = K_AUTO
-          case ('formula')
-            k_request = K_FORMULA
-          case default
-            ! Unreadable or negative turns delays off, but say so.
-            read (word, *, iostat=status) value
-            if (status /= 0) then
-               k_request_text = trim(k_request_text)//' (unreadable)'
-            else if (value < 0) then
-               k_request_text = trim(k_request_text)//' (negative)'
-            else
-               k_request = value
-            endif
-         end select
-      endif
+      select case (env_keyword("ALF_DELAY_K", [character(7) :: 'auto', 'formula'], -1, value, 0))
+       case (1)
+         k_request      = K_AUTO
+         k_request_text = 'auto'
+       case (2)
+         k_request      = K_FORMULA
+         k_request_text = 'formula'
+       case (0)
+         k_request = value
+         write (k_request_text, '(i0)') value
+      end select
 
       select case (k_request)
        case (K_FORMULA)

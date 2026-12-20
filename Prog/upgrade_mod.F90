@@ -32,7 +32,8 @@
 
 module upgrade_mod
    use runtime_error_mod
-   use Instrument_mod, only: instrument_on, instrument_env
+   use Instrument_mod, only: instrument_on
+   use env_mod, only: env_integer
    implicit none
 
    ! Sampling for the Green's-function update timer (see Control_update).
@@ -68,7 +69,7 @@ module upgrade_mod
       if (update_sample < 0) then
          update_sample = 0
          if (instrument_on()) &
-              update_sample = instrument_env("ALF_UPDATE_SAMPLE", UPDATE_SAMPLE_DEFAULT, 0)
+              update_sample = env_integer("ALF_UPDATE_SAMPLE", UPDATE_SAMPLE_DEFAULT, 0)
       endif
       update_sample_stride = update_sample
    end function update_sample_stride

@@ -18,9 +18,9 @@
 !> Opt-in dump of the operators a Hamiltonian sets up, to operators.h5.
 !>
 !> @details
-!> Enabled by the environment variable ALF_OPERATOR_DUMP: a positive integer
-!> or "true" (any case) turns it on; unset, empty, "false", 0 or a negative
-!> integer leaves it off; any other value stops the run.
+!> Enabled by the environment variable ALF_OPERATOR_DUMP, a boolean (env_mod:
+!> 1/on/true/yes on, 0/off/false/no or unset off, any case; any other value
+!> stops the run).
 !> It lets an external tool rebuild the simulated Hamiltonian, Op_T, Op_V and
 !> the trial wave functions, exactly as Ham_set left them. It reads the
 !> operators only and draws no random numbers, so the Markov chain is
@@ -46,8 +46,8 @@ Module Operator_dump_mod
 
   Use Operator_mod,     only: Operator
   Use WaveFunction_mod, only: WaveFunction
-  Use runtime_error_mod, only: Terminate_on_error, ERROR_GENERIC
-  use iso_fortran_env,  only: output_unit, error_unit
+  Use env_mod,          only: env_logical
+  use iso_fortran_env,  only: output_unit
 #ifdef HDF5
   Use hdf5
   Use h5lt
@@ -140,48 +140,11 @@ Contains
 
 !--------------------------------------------------------------------
 !> @brief
-!> Reads ALF_OPERATOR_DUMP: on for "true" or a positive integer; off when
-!> unset, empty, "false", 0 or negative. Case and surrounding blanks are
-!> ignored. A value that is set but cannot be read, or is none of these,
-!> terminates the run, as for ALF_LOWRANK_VERTEX.
+!> Reads ALF_OPERATOR_DUMP, a boolean (default off).
 !--------------------------------------------------------------------
   Logical function dump_requested()
     Implicit none
-    Character (len=32) :: text, word
-    Integer :: length, status, value, ios, i, c, first, last
-
-    dump_requested = .false.
-    call get_environment_variable("ALF_OPERATOR_DUMP", text, length, status)
-    if (status == 1 .or. length == 0) return
-
-    ios  = 1
-    word = adjustl(text)
-    last = len_trim(word)
-    if (status == 0) then
-       if (last == 0) return
-       do i = 1, last
-          c = iachar(word(i:i))
-          if (c >= iachar('A') .and. c <= iachar('Z')) word(i:i) = achar(c + 32)
-       enddo
-       select case (word(1:last))
-       case ('true')
-          dump_requested = .true.
-          return
-       case ('false')
-          return
-       end select
-       ! An optional sign, then digits: list-directed input alone takes "1 2" as 1.
-       first = 1
-       if (word(1:1) == '+' .or. word(1:1) == '-') first = 2
-       if (last >= first .and. verify(word(first:last), '0123456789') == 0) &
-            & read(word(1:last), *, iostat=ios) value
-    endif
-    if (ios /= 0) then
-       write(error_unit, '(A)') ' ALF_OPERATOR_DUMP must be "true", "false" or an integer (positive: on), got "' &
-            & // trim(adjustl(text)) // '"'
-       Call Terminate_on_error(ERROR_GENERIC, __FILE__, __LINE__)
-    endif
-    dump_requested = value > 0
+    dump_requested = env_logical("ALF_OPERATOR_DUMP", .false.)
   end function dump_requested
 
 #ifdef HDF5
